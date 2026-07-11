@@ -1,0 +1,52 @@
+[package]
+name = "skill-manager"
+version = "0.1.0"
+description = "Unified cross-AI-tool skills manager with TUI. Supports ZCode, Antigravity, Claude Code, Codex CLI and more."
+edition = "2021"
+authors = ["ZCode User"]
+
+[dependencies]
+# TUI
+ratatui = "0.29"
+crossterm = "0.28"
+
+# Config & serialization
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+serde_json = "1"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Database (local metadata store)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Git sync
+git2 = "0.19"
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# Async trait support
+async-trait = "0.1"
+
+# File system watching
+notify = { version = "7", optional = true }
+
+# Error handling
+thiserror = "2"
+anyhow = "1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Date/time
+chrono = "0.4"
+
+# Directory traversal
+walkdir = "2"
+
+[features]
+default = ["fs-watch"]
+fs-watch = ["dep:notify"]

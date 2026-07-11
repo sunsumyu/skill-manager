@@ -1,0 +1,69 @@
+# =============================================================================
+# Skill-Manager Configuration
+# =============================================================================
+# Copy this file to ~/.skill-manager/config.yaml and adjust to your setup.
+#
+# Default locations per platform:
+#   Linux/macOS: ~/.skill-manager/config.yaml
+#   Windows:     %USERPROFILE%\.skill-manager\config.yaml
+# =============================================================================
+
+# --- Sync Repository ---
+# Path to the local Git repo used for cross-machine skill synchronization.
+# All SKILL.md files are copied here as canonical copies.
+sync_repo_path: ~/.skill-manager/repo
+
+# --- Local SQLite Database ---
+# Stores per-machine metadata: install state, enable/disable flags, sync hashes.
+db_path: ~/.skill-manager/skills.db
+
+# --- Git Remote URL (optional) ---
+# Set this to a remote Git repository (GitHub, GitLab, etc.) to enable
+# cross-machine sync via `skill-manager sync --push` / `--pull`.
+# Leave empty or comment out for local-only operation.
+# git_remote_url: https://github.com/yourname/skills-sync.git
+
+# --- Auto-scan Interval ---
+# How often (in seconds) the TUI refreshes skill lists by re-scanning
+# all tool skill directories. Set to 0 to disable auto-scan.
+auto_scan_interval_secs: 30
+
+# --- Custom Tool Connectors ---
+# Define additional AI coding tools beyond the built-in ones.
+# Built-in tools: ZCode, Antigravity, Claude Code, Codex CLI
+#
+# Each custom tool needs:
+#   name:         Display name used in the TUI and CLI.
+#   skill_dirs:   One or more directories to scan for SKILL.md files.
+#   frontmatter_schema: How to parse the YAML frontmatter.
+#       "standard"   -> name, description, category, risk, source, tags, date_added,
+#                       user-invocable, disable-model-invocation (ZCode/Antigravity style)
+#       "claude"     -> Claude Code style (when_to_use, allowed-tools, etc.)
+#       "codex"      -> Codex CLI style (minimal: name + description + optional config)
+#       "minimal"    -> Only name and description (fallback)
+#   file_pattern: Glob pattern for skill files (default: "SKILL.md").
+#
+# Examples:
+
+# custom_tools:
+#   - name: cursor
+#     skill_dirs:
+#       - ~/.cursor/skills/
+#     frontmatter_schema: standard
+#     file_pattern: SKILL.md
+#
+#   - name: windsurf
+#     skill_dirs:
+#       - ~/.windsurf/skills/
+#     frontmatter_schema: claude
+#     file_pattern: SKILL.md
+#
+#   - name: tongyi-lingma
+#     skill_dirs:
+#       - ~/.lingma/skills/
+#     frontmatter_schema: minimal
+#
+#   - name: marscode
+#     skill_dirs:
+#       - ~/.marscode/skills/
+#     frontmatter_schema: minimal

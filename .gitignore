@@ -1,0 +1,17 @@
+# Rust builds
+target/
+*.rs.bk
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Skill-manager runtime
+# (uncomment if you don't want your local state tracked)
+# ~/.skill-manager/

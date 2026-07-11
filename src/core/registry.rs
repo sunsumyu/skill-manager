@@ -1,0 +1,180 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tracing::{debug, info};
+
+use crate::connector::antigravity::AntigravityConnector;
+use crate::connector::claude::ClaudeConnector;
+use crate::connector::codex::CodexConnector;
+use crate::connector::traits::{Connector, ConnectorError, RawSkill};
+use crate::connector::zcode::ZCodeConnector;
+use crate::core::skill::{Skill, ToolKind};
+use crate::config::Config;
+
+/// Registry scans and manages all discovered skills from all connectors.
+pub struct Registry {
+    /// All connectors registered.
+    connectors: Vec<Arc<dyn Connector>>,
+    /// Discovered skills cache: tool -> list of skills.
+    skills: RwLock<HashMap<ToolKind, Vec<Skill>>>,
+}
+
+impl Registry {
+    /// Create a new registry with default built-in connectors.
+    pub fn new(config: &Config) -> Self {
+        let mut connectors: Vec<Arc<dyn Connector>> = Vec::new();
+
+        // Built-in connectors
+        connectors.push(Arc::new(ZCodeConnector::new()));
+        connectors.push(Arc::new(AntigravityConnector::new()));
+        connectors.push(Arc::new(ClaudeConnector::new()));
+        connectors.push(Arc::new(CodexConnector::new()));
+
+        // Custom connectors from config
+        for custom in &config.custom_tools {
+            let dirs: Vec<PathBuf> = custom
+                .skill_dirs
+                .iter()
+                .map(|d| shellexpand(d))
+                .collect();
+            match custom.frontmatter_schema.as_deref() {
+                Some("claude") => {
+                    connectors.push(Arc::new(ClaudeConnector::with_dirs(dirs)));
+                }
+                Some("codex") | Some("minimal") => {
+                    connectors.push(Arc::new(CodexConnector::with_dirs(dirs)));
+                }
+                _ => {
+                    connectors.push(Arc::new(ZCodeConnector::with_dirs(dirs)));
+                }
+            }
+        }
+
+        Self {
+            connectors,
+            skills: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Discover all skills from all connectors.
+    pub async fn discover_all(&self) -> Result<Vec<Skill>, ConnectorError> {
+        let mut all_skills = Vec::new();
+        let mut cache = self.skills.write().await;
+        cache.clear();
+
+        for connector in &self.connectors {
+            let tool = connector.tool_kind();
+            let raw_skills = match connector.discover().await {
+                Ok(s) => s,
+                Err(e) => {
+                    debug!("Connector {} discovery error: {}", tool, e);
+                    continue;
+                }
+            };
+
+            let mut tool_skills = Vec::new();
+            for raw in raw_skills {
+                match parse_and_build(connector.as_ref(), &raw) {
+                    Ok(skill) => tool_skills.push(skill),
+                    Err(e) => {
+                        debug!("Failed to parse skill '{}': {}", raw.name, e);
+                        continue;
+                    }
+                }
+            }
+
+            info!("Discovered {} skills from {}", tool_skills.len(), tool);
+            let tool_key = tool.clone();
+            cache.insert(tool_key, tool_skills.clone());
+            all_skills.extend(tool_skills);
+        }
+
+        Ok(all_skills)
+    }
+
+    /// Get cached skills for a specific tool.
+    pub async fn get_skills(&self, tool: &ToolKind) -> Vec<Skill> {
+        self.skills
+            .read()
+            .await
+            .get(tool)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Get all cached skills.
+    pub async fn get_all_skills(&self) -> Vec<Skill> {
+        let cache = self.skills.read().await;
+        cache.values().flat_map(|v| v.clone()).collect()
+    }
+
+    /// Get a connector by tool kind.
+    pub fn get_connector(&self, tool: &ToolKind) -> Option<Arc<dyn Connector>> {
+        self.connectors
+            .iter()
+            .find(|c| &c.tool_kind() == tool)
+            .cloned()
+    }
+
+    /// Get all available tools (connectors).
+    pub fn get_tools(&self) -> Vec<ToolKind> {
+        self.connectors.iter().map(|c| c.tool_kind()).collect()
+    }
+}
+
+/// Parse raw SKILL.md content and build a Skill.
+fn parse_and_build(connector: &dyn Connector, raw: &RawSkill) -> Result<Skill, ConnectorError> {
+    // Extract frontmatter between --- markers
+    let content = &raw.raw_content;
+    let fm_str = extract_frontmatter(content).unwrap_or_default();
+
+    let frontmatter = if fm_str.is_empty() {
+        crate::core::skill::Frontmatter::default()
+    } else {
+        connector.parse_frontmatter(fm_str)?
+    };
+
+    let mut skill = connector.parse_skill(raw, frontmatter)?;
+
+    // Populate tags
+    if let Some(tags) = &skill.frontmatter.tags {
+        skill.tags = tags.clone();
+    }
+
+    // Check if skill is enabled by checking if source dir exists (not .disabled)
+    let parent = skill.source_path.parent().unwrap_or(&skill.source_path);
+    let dir_name = parent.file_name().unwrap_or_default().to_string_lossy();
+    skill.enabled = !dir_name.starts_with('.');
+
+    Ok(skill)
+}
+
+/// Extract YAML frontmatter from markdown content.
+fn extract_frontmatter(content: &str) -> Option<&str> {
+    let content = content.trim();
+    if !content.starts_with("---") {
+        return None;
+    }
+
+    let rest = &content[3..];
+    let end = rest.find("\n---")?;
+    Some(rest[..end].trim())
+}
+
+/// Expand `~` to home directory.
+fn shellexpand(path: &str) -> PathBuf {
+    if path.starts_with("~/") || path == "~" {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".to_string());
+        let rest = path.trim_start_matches("~/");
+        if rest.is_empty() {
+            PathBuf::from(home)
+        } else {
+            PathBuf::from(home).join(rest)
+        }
+    } else {
+        PathBuf::from(path)
+    }
+}
