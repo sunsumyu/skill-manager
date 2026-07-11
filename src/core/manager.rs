@@ -6,6 +6,7 @@ use crate::core::registry::Registry;
 use crate::core::skill::{Skill, ToolKind};
 
 /// High-level manager that orchestrates cross-tool skill operations.
+#[derive(Clone)]
 pub struct SkillManager {
     registry: Arc<Registry>,
 }

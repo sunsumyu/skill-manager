@@ -2,10 +2,12 @@ mod cli;
 mod config;
 mod connector;
 mod core;
+mod gui;
 mod sync;
 mod tui;
 
 use clap::Parser;
+use eframe::egui;
 use std::path::PathBuf;
 use std::str::FromStr;
 use tracing_subscriber::EnvFilter;
@@ -41,7 +43,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Handle subcommand
     match &cli.command {
         Some(cmd) => handle_command(cmd, &config, &config_path).await?,
-        None => run_tui(config).await?,
+        None => {
+            // Default: if "gui" feature or detect — for now default to TUI (backward compat)
+            run_tui(config).await?
+        }
     }
 
     Ok(())
@@ -50,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     match cmd {
         Command::Tui => run_tui(config.clone()).await?,
+        Command::Gui => run_gui(config.clone())?,
         Command::List { tool, search } => {
             let registry = Arc::new(Registry::new(config));
             let manager = SkillManager::new(registry);
@@ -209,5 +215,21 @@ async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -
 async fn run_tui(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = crate::tui::app::App::new(config);
     app.run().await?;
+    Ok(())
+}
+
+fn run_gui(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1000.0, 700.0])
+            .with_title("Skill Manager"),
+        ..Default::default()
+    };
+    let app = crate::gui::app::GuiApp::new(config);
+    eframe::run_native(
+        "Skill Manager",
+        options,
+        Box::new(|_cc| Ok(Box::new(app))),
+    )?;
     Ok(())
 }

@@ -21,6 +21,9 @@ pub enum Command {
     /// Start the TUI (default if no subcommand).
     Tui,
 
+    /// Start the desktop GUI (egui window).
+    Gui,
+
     /// List all discovered skills.
     List {
         /// Filter by tool name (zcode, antigravity, claude, codex, etc.)

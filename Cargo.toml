@@ -46,6 +46,7 @@ chrono = "0.4"
 
 # Directory traversal
 walkdir = "2"
+eframe = "0.35.0"
 
 [features]
 default = ["fs-watch"]
