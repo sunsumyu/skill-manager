@@ -223,7 +223,7 @@ mod tests {
         // Create test skills
         create_skill_file(&zcode_dir.join("zcode-skill").join("SKILL.md"), &skill_content("zcode-skill"));
         create_skill_file(&ag_dir.join("ag-skill").join("SKILL.md"), &skill_content("ag-skill"));
-        create_skill_file(&unified_dir.join("unified-skill").join("SKILL.md"), &skill_content("unified-skill"));
+        create_skill_file(&unified_dir.join("zcode").join("unified-skill").join("SKILL.md"), &skill_content("unified-skill"));
 
         let config = Config {
             sync_repo_path: base.join("repo"),
@@ -248,16 +248,17 @@ mod tests {
         let claude_skills: Vec<_> = skills.iter().filter(|s| s.source_tool == ToolKind::ClaudeCode).collect();
         let codex_skills: Vec<_> = skills.iter().filter(|s| s.source_tool == ToolKind::CodexCli).collect();
         
-        // Claude and Codex should discover from unified_dir
+        // Only ZCode should see its own unified namespace (per-tool subdirectory)
         let claude_has_unified = claude_skills.iter().any(|s| s.name == "unified-skill");
         let codex_has_unified = codex_skills.iter().any(|s| s.name == "unified-skill");
         
-        // ZCode should discover from both zcode_dir and unified_dir
+        // ZCode should discover from both zcode_dir and its own unified namespace
         let zcode_has_direct = zcode_skills.iter().any(|s| s.name == "zcode-skill");
         let zcode_has_unified = zcode_skills.iter().any(|s| s.name == "unified-skill");
         
-        assert!(claude_has_unified || claude_skills.is_empty(), "Claude should discover from unified dir");
-        assert!(codex_has_unified || codex_skills.is_empty(), "Codex should discover from unified dir");
+        assert!(!claude_has_unified, "Claude must NOT see zcode's unified namespace");
+        assert!(!codex_has_unified, "Codex must NOT see zcode's unified namespace");
+        assert!(zcode_has_unified, "ZCode sees its own unified namespace");
         
         // Clean up
         fs::remove_dir_all(&base).unwrap_or(());

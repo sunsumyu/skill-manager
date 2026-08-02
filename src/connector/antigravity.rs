@@ -51,7 +51,7 @@ impl AntigravityConnector {
 
         if let Some(u) = unified_dir {
             Self {
-                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DisabledSuffix, u),
+                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DisabledSuffix, u, ToolKind::Antigravity.key()),
             }
         } else {
             Self {

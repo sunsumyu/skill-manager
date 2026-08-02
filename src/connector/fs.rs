@@ -21,6 +21,9 @@ pub struct FsConnector {
     /// Unified skills directory (shared pool). When set, install/uninstall
     /// operations target this directory instead of the tool-specific directory.
     pub unified_dir: Option<PathBuf>,
+    /// Tool key that namespaces this connector's unified directory
+    /// (`unified_dir/<tool_key>/`). Used to keep each tool's copies separate.
+    pub tool_key: Option<String>,
 }
 
 impl FsConnector {
@@ -29,35 +32,42 @@ impl FsConnector {
             skill_dirs,
             disable_strategy,
             unified_dir: None,
+            tool_key: None,
         }
     }
 
-    pub fn with_unified_dir(skill_dirs: Vec<PathBuf>, disable_strategy: DisableStrategy, unified_dir: PathBuf) -> Self {
+    pub fn with_unified_dir(
+        skill_dirs: Vec<PathBuf>,
+        disable_strategy: DisableStrategy,
+        unified_dir: PathBuf,
+        tool_key: String,
+    ) -> Self {
         Self {
             skill_dirs,
             disable_strategy,
             unified_dir: Some(unified_dir),
+            tool_key: Some(tool_key),
         }
     }
 
-    pub fn primary_dir(&self) -> &PathBuf {
-        if let Some(ref dir) = self.unified_dir {
-            return dir;
+    pub fn primary_dir(&self) -> PathBuf {
+        match (&self.unified_dir, &self.tool_key) {
+            (Some(dir), Some(key)) => dir.join(key),
+            _ => self.skill_dirs[0].clone(),
         }
-        &self.skill_dirs[0]
     }
 
     /// Discover all skills from all configured directories.
     /// Includes disabled skills (they will be shown in the list but marked as disabled).
     pub async fn discover(&self) -> Result<Vec<RawSkill>, ConnectorError> {
         let mut skills = Vec::new();
-        let mut dirs: Vec<&PathBuf> = self.skill_dirs.iter().collect();
-        // Also scan the unified directory (shared pool)
-        if let Some(ref unified) = self.unified_dir {
-            dirs.push(unified);
+        let mut dirs: Vec<PathBuf> = self.skill_dirs.clone();
+        // Scan this tool's unified namespace (per-tool subdirectory)
+        if let (Some(ref unified), Some(ref key)) = (&self.unified_dir, &self.tool_key) {
+            dirs.push(unified.join(key));
         }
 
-        for dir in dirs {
+        for dir in &dirs {
             if !dir.exists() {
                 continue;
             }
@@ -203,7 +213,7 @@ impl FsConnector {
     pub fn is_installed(&self, name: &str) -> bool {
         for dir in self.all_dirs() {
             let target_dir = dir.join(name);
-            let disabled = self.disabled_path_in_dir(name, dir);
+            let disabled = self.disabled_path_in_dir(name, &dir);
             if target_dir.exists() || disabled.exists() {
                 return true;
             }
@@ -212,10 +222,10 @@ impl FsConnector {
     }
 
     /// Get all directories to search (skill_dirs + unified_dir if present).
-    fn all_dirs(&self) -> Vec<&PathBuf> {
-        let mut dirs: Vec<&PathBuf> = self.skill_dirs.iter().collect();
-        if let Some(ref unified) = self.unified_dir {
-            dirs.push(unified);
+    fn all_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = self.skill_dirs.clone();
+        if let (Some(ref unified), Some(ref key)) = (&self.unified_dir, &self.tool_key) {
+            dirs.push(unified.join(key));
         }
         dirs
     }
@@ -431,5 +441,50 @@ user-invocable: false
         
         assert_eq!(fm.disable_model_invocation, Some(true));
         assert_eq!(fm.user_invocable, Some(false));
+    }
+
+    #[test]
+    fn test_unified_dir_per_tool_isolation() {
+        let base = temp_dir();
+        let unified = base.join("unified");
+        let c1 = FsConnector::with_unified_dir(vec![], DisableStrategy::DotPrefix, unified.clone(), "zcode".into());
+        let c2 = FsConnector::with_unified_dir(vec![], DisableStrategy::DisabledSuffix, unified.clone(), "claude-code".into());
+
+        let content = "---\nname: my-skill\n---\n# Body\n";
+        let skill = Skill {
+            name: "my-skill".to_string(),
+            description: "test".to_string(),
+            source_tool: crate::core::skill::ToolKind::ZCode,
+            source_path: PathBuf::from("/tmp/my-skill/SKILL.md"),
+            frontmatter: crate::core::skill::Frontmatter::default(),
+            body: "# Body".to_string(),
+            tags: vec![],
+            enabled: true,
+            sync_status: crate::core::skill::SyncStatus::Untracked,
+        };
+
+        // 装到两个工具互不冲突
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            c1.install(&skill, content).await.unwrap();
+            c2.install(&skill, content).await.unwrap();
+        });
+
+        let zcode_file = unified.join("zcode").join("my-skill").join("SKILL.md");
+        let claude_file = unified.join("claude-code").join("my-skill").join("SKILL.md");
+        assert!(zcode_file.exists(), "zcode copy must exist at {}", zcode_file.display());
+        assert!(claude_file.exists(), "claude-code copy must exist at {}", claude_file.display());
+
+        // 各自 discover 只见自己的命名空间（列表不重复）
+        let d1 = tokio::runtime::Runtime::new().unwrap().block_on(async { c1.discover().await.unwrap() });
+        let d2 = tokio::runtime::Runtime::new().unwrap().block_on(async { c2.discover().await.unwrap() });
+        assert_eq!(d1.len(), 1, "zcode sees only its own namespace");
+        assert_eq!(d2.len(), 1, "claude-code sees only its own namespace");
+
+        // 卸载一个工具，另一个副本仍在
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            c2.uninstall("my-skill").await.unwrap();
+        });
+        assert!(!claude_file.exists());
+        assert!(zcode_file.exists(), "zcode copy survives claude-code uninstall");
     }
 }

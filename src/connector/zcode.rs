@@ -46,7 +46,7 @@ impl ZCodeConnector {
 
         if let Some(u) = unified_dir {
             Self {
-                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DotPrefix, u),
+                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DotPrefix, u, ToolKind::ZCode.key()),
             }
         } else {
             Self {

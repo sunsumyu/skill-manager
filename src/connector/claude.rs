@@ -18,7 +18,7 @@ impl ClaudeConnector {
         let dirs = vec![home.join(".claude").join("skills")];
         if let Some(u) = unified_dir {
             Self {
-                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DisabledSuffix, u),
+                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DisabledSuffix, u, ToolKind::ClaudeCode.key()),
             }
         } else {
             Self {
