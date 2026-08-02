@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     match cmd {
         Command::Tui => run_tui(config.clone()).await?,
-        Command::Gui => run_gui(config.clone(), config_path.clone())?,
+        Command::Gui => unreachable!("Command::Gui is dispatched on the main thread in main()"),
         Command::List { tool, search } => {
             let registry = Arc::new(Registry::new(config));
             let manager = SkillManager::new(registry);
@@ -70,7 +70,8 @@ async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -
                 .into_iter()
                 .filter(|s| {
                     if let Some(t) = tool {
-                        if s.source_tool.to_string().to_lowercase() != t.to_lowercase() {
+                        let parsed = ToolKind::from_str(t).unwrap_or_else(|_| ToolKind::Custom(t.to_string()));
+                        if s.source_tool != parsed {
                             return false;
                         }
                     }
@@ -171,10 +172,7 @@ async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -
             if *push {
                 // Collect all skills from all connectors
                 let registry = Arc::new(Registry::new(config));
-                let rt = tokio::runtime::Runtime::new()?;
-                let skills = rt.block_on(async {
-                    registry.discover_all().await
-                })?;
+                let skills = registry.discover_all().await?;
 
                 // Build list of (name, source_path) for sync
                 let skill_paths: Vec<(String, PathBuf)> = skills
