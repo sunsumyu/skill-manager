@@ -92,42 +92,68 @@ impl GitSync {
             }
         };
 
-        // Push to remote
-        let mut callbacks = git2::RemoteCallbacks::new();
-        callbacks.credentials(|_url, username_from_url, _allowed_types| {
-            self.credentials_callback(_url, username_from_url)
-        });
-        callbacks.push_update_reference(|refname, status| {
-            if let Some(msg) = status {
-                warn!("Push rejected for {}: {}", refname, msg);
-            } else {
-                info!("Successfully pushed {}", refname);
-            }
-            Ok(())
-        });
-
-        let mut push_opts = git2::PushOptions::new();
-        push_opts.remote_callbacks(callbacks);
-
         let branch = self.current_branch(&repo)?;
         let refspec = format!("refs/heads/{}:refs/heads/{}", branch, branch);
-        match remote.push(&[refspec.as_str()], Some(&mut push_opts)) {
-            Ok(()) => {
-                info!("Pushed to remote {}", remote_url);
-                Ok(true)
-            }
-            Err(e) => {
-                let err_msg = e.message();
-                if err_msg.contains("rejected") && err_msg.contains("non-fast-forward") {
+
+        // Server-side rejections are reported through the push_update_reference
+        // callback's `status` argument (libgit2 records them there rather than
+        // as an Err from push()). Capture them; `callbacks`/`push_opts` are
+        // scoped so the borrow on `rejected` is released before classification.
+        let mut rejected: Option<String> = None;
+        let push_result = {
+            let mut callbacks = git2::RemoteCallbacks::new();
+            callbacks.credentials(|_url, username_from_url, _allowed_types| {
+                self.credentials_callback(_url, username_from_url)
+            });
+            callbacks.push_update_reference(|refname, status| {
+                if let Some(msg) = status {
+                    warn!("Push rejected for {}: {}", refname, msg);
+                    rejected = Some(msg.to_string());
+                } else {
+                    info!("Successfully pushed {}", refname);
+                }
+                Ok(())
+            });
+
+            let mut push_opts = git2::PushOptions::new();
+            push_opts.remote_callbacks(callbacks);
+
+            remote.push(&[refspec.as_str()], Some(&mut push_opts))
+        };
+        match push_result {
+            Ok(()) => match rejected {
+                None => {
+                    info!("Pushed to remote {}", remote_url);
+                    Ok(true)
+                }
+                Some(msg) if msg.contains("non-fast-forward") => {
                     warn!("Remote has diverged, need to pull first");
                     Err(SyncError::Diverged {
                         local: branch.clone(),
                         remote: format!("origin/{}", branch),
                     })
-                } else if err_msg.contains("already") || err_msg.contains("up-to-date") {
-                    Ok(false)
+                }
+                Some(msg) if msg.contains("already") || msg.contains("up-to-date") => Ok(false),
+                Some(msg) => Err(SyncError::Other(format!("Push rejected: {}", msg))),
+            },
+            Err(e) => {
+                // Transport/negotiation failures. With the local file transport the
+                // fast-forward check happens client-side and surfaces here as
+                // GIT_ENONFASTFORWARD ("cannot push nonfastforwardable reference" /
+                // "...commits that are not present locally").
+                if e.code() == git2::ErrorCode::NotFastForward {
+                    warn!("Remote has diverged, need to pull first");
+                    Err(SyncError::Diverged {
+                        local: branch.clone(),
+                        remote: format!("origin/{}", branch),
+                    })
                 } else {
-                    Err(SyncError::Git(e))
+                    let err_msg = e.message();
+                    if err_msg.contains("already") || err_msg.contains("up-to-date") {
+                        Ok(false)
+                    } else {
+                        Err(SyncError::Git(e))
+                    }
                 }
             }
         }
@@ -197,11 +223,10 @@ impl GitSync {
             });
         }
 
-        // Fast-forward: 移动分支引用
-        let mut branch_ref = repo.find_reference(&format!("refs/heads/{}", branch))?;
-        branch_ref.set_target(remote_commit.id(), "Fast-forward")?;
-
-        // 同步 index + 工作区（修复：此前只移了分支引用，工作区文件不更新）
+        // Fast-forward: 移动分支引用 + 同步 index + 工作区。
+        // 一个 reset(Hard) 完成全部：既移动 HEAD/分支引用，也重置 index 与工作区文件。
+        // （不能先 set_target 再 reset —— 若 reset 失败会留下分支已移动而工作区未更新的卡死状态，
+        //   后续每次 pull 都会因“already up to date”短路。）
         let obj = repo.find_object(remote_commit.id(), None)?;
         repo.reset(&obj, git2::ResetType::Hard, None)?;
 
@@ -506,5 +531,40 @@ mod tests {
         let skills = vec![("alpha".to_string(), repo.join("alpha").join("SKILL.md"))];
         sync.push(&skills).unwrap(); // local-only push must succeed
         assert!(repo.join("alpha").join("SKILL.md").exists());
+    }
+
+    #[test]
+    fn test_push_diverged_reports_error() {
+        let base = temp_dir("div");
+        let origin = base.join("origin.git");
+        init_bare_remote(&origin);
+        let origin_url = origin.to_string_lossy().to_string();
+
+        // Machine A pushes v1
+        let repo_a = base.join("machine-a");
+        let sync_a = GitSync::new(repo_a.clone(), Some(origin_url.clone()), None);
+        sync_a.init().unwrap();
+        write_skill(&repo_a, "alpha", "v1\n");
+        let skills_a = vec![("alpha".to_string(), repo_a.join("alpha").join("SKILL.md"))];
+        sync_a.push(&skills_a).unwrap();
+
+        // Machine B inits + pulls → B's repo is at v1
+        let repo_b = base.join("machine-b");
+        let sync_b = GitSync::new(repo_b.clone(), Some(origin_url.clone()), None);
+        sync_b.init().unwrap();
+        sync_b.pull(&[]).unwrap();
+
+        // Machine A pushes v2
+        write_skill(&repo_a, "alpha", "v2\n");
+        let skills_a2 = vec![("alpha".to_string(), repo_a.join("alpha").join("SKILL.md"))];
+        sync_a.push(&skills_a2).unwrap();
+
+        // Machine B (without pulling) pushes its own commit → origin/master no longer
+        // a descendant of B's commit → non-fast-forward rejection must propagate as Err.
+        write_skill(&repo_b, "alpha", "B-local\n");
+        let skills_b = vec![("alpha".to_string(), repo_b.join("alpha").join("SKILL.md"))];
+        let err = sync_b.push(&skills_b).unwrap_err();
+        assert!(matches!(err, SyncError::Diverged { .. }),
+            "expected Diverged error, got: {:?}", err);
     }
 }
