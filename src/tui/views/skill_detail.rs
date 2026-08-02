@@ -76,12 +76,6 @@ impl SkillDetailView {
             ]));
         }
 
-        // Sync status
-        lines.push(Line::from(vec![
-            Span::styled("Sync: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::raw(skill.sync_status.to_string()),
-        ]));
-
         // Body preview
         lines.push(Line::from(""));
         lines.push(Line::from(vec![

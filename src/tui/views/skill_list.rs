@@ -37,10 +37,10 @@ impl SkillListView {
                 let skill = &skills[skill_idx];
                 let is_selected = i == selected;
 
-                let (status_icon, _status_color) = if skill.enabled {
-                    ("●", Color::Green)
+                let status_icon = if skill.enabled {
+                    "●"
                 } else {
-                    ("○", Color::Red)
+                    "○"
                 };
 
                 let tool_short = skill.source_tool.short_name().to_string();

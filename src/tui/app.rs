@@ -112,8 +112,12 @@ impl App {
         // Initial discovery
         self.refresh_skills().await;
 
-        // Refresh interval
-        let refresh_interval = Duration::from_secs(self.config.auto_scan_interval_secs);
+        // Refresh interval (None = no auto-scan when configured 0)
+        let refresh_interval = if self.config.auto_scan_interval_secs == 0 {
+            None
+        } else {
+            Some(Duration::from_secs(self.config.auto_scan_interval_secs))
+        };
 
         loop {
             terminal.draw(|f| self.render(f))?;
@@ -123,9 +127,11 @@ impl App {
             }
 
             // Check for refresh
-            if self.last_refresh.elapsed() >= refresh_interval {
-                self.refresh_skills().await;
-                self.last_refresh = Instant::now();
+            if let Some(interval) = refresh_interval {
+                if self.last_refresh.elapsed() >= interval {
+                    self.refresh_skills().await;
+                    self.last_refresh = Instant::now();
+                }
             }
 
             // Wait for input with timeout
