@@ -79,8 +79,11 @@ impl Config {
     pub fn load(path: &PathBuf) -> Self {
         if path.exists() {
             match std::fs::read_to_string(path) {
-                Ok(content) => match serde_yaml::from_str(&content) {
-                    Ok(config) => return config,
+                Ok(content) => match serde_yaml::from_str::<Config>(&content) {
+                    Ok(mut config) => {
+                        config.expand_tilde_paths();
+                        return config;
+                    }
                     Err(e) => {
                         tracing::warn!("Failed to parse config: {}, using defaults", e);
                     }
@@ -91,6 +94,17 @@ impl Config {
             }
         }
         Self::default()
+    }
+
+    /// Expand `~` in all path fields (config files commonly use `~`).
+    fn expand_tilde_paths(&mut self) {
+        use crate::core::utils::expand_tilde;
+        self.sync_repo_path = expand_tilde(&self.sync_repo_path.to_string_lossy());
+        self.db_path = expand_tilde(&self.db_path.to_string_lossy());
+        self.unified_skills_dir = expand_tilde(&self.unified_skills_dir.to_string_lossy());
+        if let Some(k) = &mut self.ssh_key_path {
+            *k = expand_tilde(&k.to_string_lossy());
+        }
     }
 
     /// Save config to YAML file.
@@ -186,5 +200,20 @@ mod tests {
         assert_eq!(loaded.custom_tools[0].name, "custom");
         assert_eq!(loaded.use_unified_dir, true);
         assert_eq!(loaded.unified_skills_dir, PathBuf::from("/tmp/unified"));
+    }
+
+    #[test]
+    fn test_load_expands_tilde_paths() {
+        let (path, _dir) = temp_config_file();
+        std::fs::write(
+            &path,
+            "sync_repo_path: ~/.skill-manager/repo\ndb_path: ~/.skill-manager/skills.db\nunified_skills_dir: ~/.skill-manager/skills\nauto_scan_interval_secs: 30\n",
+        )
+        .unwrap();
+        let config = Config::load(&path);
+        let home = crate::core::utils::home_dir();
+        assert!(config.sync_repo_path.starts_with(&home), "sync_repo_path must be absolute: {:?}", config.sync_repo_path);
+        assert!(config.db_path.starts_with(&home));
+        assert!(config.unified_skills_dir.starts_with(&home));
     }
 }

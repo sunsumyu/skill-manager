@@ -1,4 +1,5 @@
 use std::cmp;
+use std::path::PathBuf;
 
 /// Truncate a string to a maximum number of characters (not bytes).
 ///
@@ -79,6 +80,25 @@ fn is_wide_char(c: char) -> bool {
         | '❤' => true,
         _ => false,
     }
+}
+
+/// Get the user's home directory (HOME or USERPROFILE).
+pub fn home_dir() -> PathBuf {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Expand a leading `~` (or `~\`) to the home directory.
+pub fn expand_tilde(path: &str) -> PathBuf {
+    if path == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(path)
 }
 
 #[cfg(test)]

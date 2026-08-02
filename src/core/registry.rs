@@ -11,6 +11,7 @@ use crate::connector::format::split_frontmatter;
 use crate::connector::traits::{Connector, ConnectorError, RawSkill};
 use crate::connector::zcode::ZCodeConnector;
 use crate::core::skill::{Skill, ToolKind};
+use crate::core::utils::expand_tilde;
 use crate::config::Config;
 
 /// Registry scans and manages all discovered skills from all connectors.
@@ -44,7 +45,7 @@ impl Registry {
             let dirs: Vec<PathBuf> = custom
                 .skill_dirs
                 .iter()
-                .map(|d| shellexpand(d))
+                .map(|d| expand_tilde(d))
                 .collect();
             match custom.frontmatter_schema.as_deref() {
                 Some("claude") => {
@@ -155,23 +156,6 @@ fn parse_and_build(connector: &dyn Connector, raw: &RawSkill) -> Result<Skill, C
     skill.enabled = !dir_name.starts_with('.') && !dir_name.ends_with(".disabled");
 
     Ok(skill)
-}
-
-/// Expand `~` to home directory.
-fn shellexpand(path: &str) -> PathBuf {
-    if path.starts_with("~/") || path == "~" {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".to_string());
-        let rest = path.trim_start_matches("~/");
-        if rest.is_empty() {
-            PathBuf::from(home)
-        } else {
-            PathBuf::from(home).join(rest)
-        }
-    } else {
-        PathBuf::from(path)
-    }
 }
 
 #[cfg(test)]
