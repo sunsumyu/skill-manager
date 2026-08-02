@@ -15,3 +15,6 @@ Thumbs.db
 # Skill-manager runtime
 # (uncomment if you don't want your local state tracked)
 # ~/.skill-manager/
+
+# Windows: stray nul file
+nul

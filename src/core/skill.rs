@@ -74,33 +74,6 @@ impl FromStr for ToolKind {
     }
 }
 
-/// Sync status for cross-machine tracking.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SyncStatus {
-    /// Not yet tracked by sync.
-    Untracked,
-    /// Synced (match with remote).
-    Synced,
-    /// Local changes not yet pushed.
-    LocalChanges,
-    /// Remote has newer version.
-    RemoteChanges,
-    /// Conflict between local and remote.
-    Conflict,
-}
-
-impl fmt::Display for SyncStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SyncStatus::Untracked => write!(f, "○"),
-            SyncStatus::Synced => write!(f, "✓"),
-            SyncStatus::LocalChanges => write!(f, "▲"),
-            SyncStatus::RemoteChanges => write!(f, "▼"),
-            SyncStatus::Conflict => write!(f, "⚠"),
-        }
-    }
-}
-
 /// Unified YAML frontmatter parsed from a SKILL.md.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Frontmatter {
@@ -140,8 +113,6 @@ pub struct Skill {
     pub tags: Vec<String>,
     /// Whether the skill is currently enabled on its source tool.
     pub enabled: bool,
-    /// Cross-machine sync status.
-    pub sync_status: SyncStatus,
 }
 
 impl Skill {
@@ -199,7 +170,6 @@ mod tests {
             body: String::new(),
             tags: vec![],
             enabled: true,
-            sync_status: SyncStatus::Untracked,
         };
         let out = skill.summary();
         assert!(out.contains("..."), "summary should end with ellipsis for long text");

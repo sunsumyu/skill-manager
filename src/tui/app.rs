@@ -39,10 +39,7 @@ enum AppMode {
 
 #[derive(Debug, Clone, PartialEq)]
 enum AppAction {
-    Quit,
-    ToggleEnable(usize),
     Uninstall(usize),
-    InstallTo(usize, ToolKind),
 }
 
 /// Main application state.
@@ -386,7 +383,6 @@ impl App {
                         if let AppMode::Confirm { action, .. } = std::mem::take(&mut self.mode) {
                             self.mode = AppMode::Normal;
                             match *action {
-                                AppAction::Quit => self.should_quit = true,
                                 AppAction::Uninstall(_) => {
                                     if let Some(skill) = self.current_skill().cloned() {
                                         let tool = skill.source_tool.clone();
@@ -402,9 +398,6 @@ impl App {
                                     } else {
                                         self.mode = AppMode::Normal;
                                     }
-                                }
-                                _ => {
-                                    self.mode = AppMode::Normal;
                                 }
                             }
                         }

@@ -32,11 +32,6 @@ impl ClaudeConnector {
             fs: FsConnector::new(dirs, DisableStrategy::DisabledSuffix),
         }
     }
-
-    pub fn add_project_dir(mut self, project_dir: PathBuf) -> Self {
-        self.fs.add_dir(project_dir.join(".claude").join("skills"));
-        self
-    }
 }
 
 #[async_trait]

@@ -111,7 +111,7 @@ pub fn to_tool_format(skill: &Skill, format: ToolFormat) -> String {
 mod tests {
     use super::*;
     use crate::connector::fs::parse_frontmatter;
-    use crate::core::skill::{Frontmatter, Skill, SyncStatus, ToolKind};
+    use crate::core::skill::{Frontmatter, Skill, ToolKind};
 
     fn sample_skill() -> Skill {
         let mut fm = Frontmatter::default();
@@ -129,7 +129,6 @@ mod tests {
             body: "# Hello\n\nBody text".into(),
             tags: vec!["a".into(), "b".into()],
             enabled: true,
-            sync_status: SyncStatus::Untracked,
         }
     }
 

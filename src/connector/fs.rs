@@ -239,11 +239,6 @@ impl FsConnector {
             }
         }
     }
-
-    /// Add an additional directory for discovery.
-    pub fn add_dir(&mut self, dir: PathBuf) {
-        self.skill_dirs.push(dir);
-    }
 }
 
 /// Get the user's home directory.
@@ -355,7 +350,6 @@ mod tests {
             body: "# Hello".to_string(),
             tags: vec![],
             enabled: true,
-            sync_status: crate::core::skill::SyncStatus::Untracked,
         };
 
         let content = "---\nname: my-skill\n---\n# Hello\n";
@@ -460,7 +454,6 @@ user-invocable: false
             body: "# Body".to_string(),
             tags: vec![],
             enabled: true,
-            sync_status: crate::core::skill::SyncStatus::Untracked,
         };
 
         // 装到两个工具互不冲突

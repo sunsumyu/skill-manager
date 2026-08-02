@@ -79,7 +79,6 @@ pub trait Connector: Send + Sync {
             body: body.to_string(),
             tags: Vec::new(),
             enabled: true,
-            sync_status: crate::core::skill::SyncStatus::Untracked,
         })
     }
 }

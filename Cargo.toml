@@ -30,12 +30,8 @@ tokio = { version = "1", features = ["full"] }
 # Async trait support
 async-trait = "0.1"
 
-# File system watching
-notify = { version = "7", optional = true }
-
 # Error handling
 thiserror = "2"
-anyhow = "1"
 
 # Logging
 tracing = "0.1"
@@ -45,9 +41,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono = "0.4"
 
 # Directory traversal
-walkdir = "2"
 eframe = "0.35.0"
 
 [features]
-default = ["fs-watch"]
-fs-watch = ["dep:notify"]
+default = []
