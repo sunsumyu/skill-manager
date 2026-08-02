@@ -88,12 +88,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut GuiApp) {
                         }
 
                         // Checkbox for batch selection
-                        let mut checked = app.selected_skills.contains(&skill_name);
+                        let mut checked = app.selected_skills.contains(&(skill_tool.clone(), skill_name.clone()));
                         if ui.checkbox(&mut checked, "").changed() {
                             if checked {
-                                app.selected_skills.insert(skill_name.clone());
+                                app.selected_skills.insert((skill_tool.clone(), skill_name.clone()));
                             } else {
-                                app.selected_skills.remove(&skill_name);
+                                app.selected_skills.remove(&(skill_tool.clone(), skill_name.clone()));
                             }
                         }
 

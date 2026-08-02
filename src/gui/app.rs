@@ -50,8 +50,8 @@ pub struct GuiApp {
     pub(crate) tool_filter: Option<ToolKind>,
     pub(crate) show_detail: bool,
     pub(crate) status: GuiStatus,
-    /// Selected skills for batch operations (skill name -> true).
-    pub(crate) selected_skills: HashSet<String>,
+    /// Selected skills for batch operations (tool + name pairs).
+    pub(crate) selected_skills: HashSet<(ToolKind, String)>,
 
     // ---- Dialogs ----
     confirm: Option<PendingConfirm>,
@@ -262,50 +262,60 @@ impl GuiApp {
 
     /// Batch uninstall selected skills.
     pub(crate) fn batch_uninstall(&mut self) {
-        let names: Vec<String> = self.selected_skills.iter().cloned().collect();
-        if names.is_empty() {
+        let selected: Vec<(ToolKind, String)> = self.selected_skills.iter().cloned().collect();
+        if selected.is_empty() {
             return;
         }
-        
-        let count = names.len();
+        let count = selected.len();
         let manager = self.manager.clone();
-        let needs_refresh = self.needs_refresh.clone();
-        
-        self.runtime.spawn(async move {
-            for name in &names {
-                for tool in [ToolKind::ZCode, ToolKind::Antigravity, ToolKind::ClaudeCode, ToolKind::CodexCli] {
-                    let _ = manager.uninstall_from(name, &tool).await;
-                }
+        let mut errors: Vec<String> = Vec::new();
+        for (tool, name) in &selected {
+            let n = name.clone();
+            let t = tool.clone();
+            let value = manager.clone();
+            let result = self.runtime.block_on(async move {
+                value.uninstall_from(&n, &t).await
+            });
+            if let Err(e) = result {
+                errors.push(format!("{} [{}]: {}", name, tool.display_name(), e));
             }
-            needs_refresh.store(true, Ordering::Relaxed);
-        });
-        
-        self.status = GuiStatus::Success(format!("Uninstalling {} skill(s)...", count));
+        }
+        if errors.is_empty() {
+            self.status = GuiStatus::Success(format!("Uninstalled {} skill(s)", count));
+        } else {
+            self.status = GuiStatus::Error(format!("Uninstall errors: {}", errors.join("; ")));
+        }
         self.selected_skills.clear();
+        self.queue_discover();
     }
 
     /// Batch disable selected skills.
     pub(crate) fn batch_disable(&mut self) {
-        let names: Vec<String> = self.selected_skills.iter().cloned().collect();
-        if names.is_empty() {
+        let selected: Vec<(ToolKind, String)> = self.selected_skills.iter().cloned().collect();
+        if selected.is_empty() {
             return;
         }
-        
-        let count = names.len();
+        let count = selected.len();
         let manager = self.manager.clone();
-        let needs_refresh = self.needs_refresh.clone();
-        
-        self.runtime.spawn(async move {
-            for name in &names {
-                for tool in [ToolKind::ZCode, ToolKind::Antigravity, ToolKind::ClaudeCode, ToolKind::CodexCli] {
-                    let _ = manager.toggle_enabled(name, &tool, false).await;
-                }
+        let mut errors: Vec<String> = Vec::new();
+        for (tool, name) in &selected {
+            let n = name.clone();
+            let t = tool.clone();
+            let value = manager.clone();
+            let result = self.runtime.block_on(async move {
+                value.toggle_enabled(&n, &t, false).await
+            });
+            if let Err(e) = result {
+                errors.push(format!("{} [{}]: {}", name, tool.display_name(), e));
             }
-            needs_refresh.store(true, Ordering::Relaxed);
-        });
-        
-        self.status = GuiStatus::Success(format!("Disabling {} skill(s)...", count));
+        }
+        if errors.is_empty() {
+            self.status = GuiStatus::Success(format!("Disabled {} skill(s)", count));
+        } else {
+            self.status = GuiStatus::Error(format!("Disable errors: {}", errors.join("; ")));
+        }
         self.selected_skills.clear();
+        self.queue_discover();
     }
 
     /// Show a confirmation dialog.
