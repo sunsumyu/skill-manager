@@ -7,6 +7,7 @@ use tracing::{debug, info};
 use crate::connector::antigravity::AntigravityConnector;
 use crate::connector::claude::ClaudeConnector;
 use crate::connector::codex::CodexConnector;
+use crate::connector::format::split_frontmatter;
 use crate::connector::traits::{Connector, ConnectorError, RawSkill};
 use crate::connector::zcode::ZCodeConnector;
 use crate::core::skill::{Skill, ToolKind};
@@ -133,13 +134,11 @@ impl Registry {
 /// Parse raw SKILL.md content and build a Skill.
 fn parse_and_build(connector: &dyn Connector, raw: &RawSkill) -> Result<Skill, ConnectorError> {
     // Extract frontmatter between --- markers
-    let content = &raw.raw_content;
-    let fm_str = extract_frontmatter(content).unwrap_or_default();
+    let (fm_str, _body) = split_frontmatter(&raw.raw_content);
 
-    let frontmatter = if fm_str.is_empty() {
-        crate::core::skill::Frontmatter::default()
-    } else {
-        connector.parse_frontmatter(fm_str)?
+    let frontmatter = match fm_str {
+        Some(fm) if !fm.is_empty() => connector.parse_frontmatter(fm)?,
+        _ => crate::core::skill::Frontmatter::default(),
     };
 
     let mut skill = connector.parse_skill(raw, frontmatter)?;
@@ -156,18 +155,6 @@ fn parse_and_build(connector: &dyn Connector, raw: &RawSkill) -> Result<Skill, C
     skill.enabled = !dir_name.starts_with('.') && !dir_name.ends_with(".disabled");
 
     Ok(skill)
-}
-
-/// Extract YAML frontmatter from markdown content.
-fn extract_frontmatter(content: &str) -> Option<&str> {
-    let content = content.trim();
-    if !content.starts_with("---") {
-        return None;
-    }
-
-    let rest = &content[3..];
-    let end = rest.find("\n---")?;
-    Some(rest[..end].trim())
 }
 
 /// Expand `~` to home directory.
@@ -200,7 +187,18 @@ mod tests {
     }
 
     fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("skill-manager-registry-test-{}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = format!(
+            "skill-manager-registry-test-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let dir = std::env::temp_dir().join(unique);
         if dir.exists() {
             fs::remove_dir_all(&dir).unwrap_or(());
         }
@@ -294,5 +292,33 @@ mod tests {
         
         // Clean up
         fs::remove_dir_all(&base).unwrap_or(());
+    }
+
+    #[tokio::test]
+    async fn test_skill_body_excludes_frontmatter() {
+        let base = temp_dir();
+        let zcode_dir = base.join("zcode").join("skills");
+        let content = "---\nname: body-skill\ndescription: Body test\n---\n# Real Body\n";
+        create_skill_file(&zcode_dir.join("body-skill").join("SKILL.md"), content);
+        let config = Config {
+            sync_repo_path: base.join("repo"),
+            db_path: base.join("skills.db"),
+            git_remote_url: None,
+            ssh_key_path: None,
+            auto_scan_interval_secs: 30,
+            custom_tools: vec![crate::config::CustomToolConfig {
+                name: "zcode-test".to_string(),
+                skill_dirs: vec![zcode_dir.to_string_lossy().to_string()],
+                frontmatter_schema: None,
+                file_pattern: "SKILL.md".to_string(),
+            }],
+            unified_skills_dir: base.join("unified"),
+            use_unified_dir: false,
+        };
+        let registry = Registry::new(&config);
+        let skills = registry.discover_all().await.unwrap();
+        let skill = skills.iter().find(|s| s.name == "body-skill").expect("discovered");
+        assert!(!skill.body.contains("---"), "body must not contain frontmatter, got: {}", skill.body);
+        assert!(skill.body.contains("# Real Body"), "body must contain the markdown body");
     }
 }

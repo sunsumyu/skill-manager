@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use std::path::PathBuf;
 use thiserror::Error;
 
+use super::format::split_frontmatter;
 use crate::core::skill::{Frontmatter, Skill, ToolKind};
 
 /// Errors that can occur in connector operations.
@@ -62,6 +63,7 @@ pub trait Connector: Send + Sync {
         raw: &RawSkill,
         frontmatter: Frontmatter,
     ) -> Result<Skill, ConnectorError> {
+        let (_, body) = split_frontmatter(&raw.raw_content);
         Ok(Skill {
             name: frontmatter
                 .name
@@ -74,7 +76,7 @@ pub trait Connector: Send + Sync {
             source_tool: self.tool_kind(),
             source_path: raw.source_path.clone(),
             frontmatter,
-            body: raw.raw_content.clone(),
+            body: body.to_string(),
             tags: Vec::new(),
             enabled: true,
             sync_status: crate::core::skill::SyncStatus::Untracked,
