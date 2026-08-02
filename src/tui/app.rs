@@ -33,6 +33,8 @@ enum AppMode {
     Loading,
     /// Error displayed.
     Error(String),
+    /// Settings / help panel.
+    Settings,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -237,10 +239,17 @@ impl App {
 
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => {
-                        if self.show_detail {
-                            self.show_detail = false;
-                        } else {
-                            self.should_quit = true;
+                        match self.mode {
+                            AppMode::Settings => {
+                                self.mode = AppMode::Normal;
+                            }
+                            _ => {
+                                if self.show_detail {
+                                    self.show_detail = false;
+                                } else {
+                                    self.should_quit = true;
+                                }
+                            }
                         }
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
@@ -317,6 +326,9 @@ impl App {
                                 action: Box::new(AppAction::Uninstall(self.selected)),
                             };
                         }
+                    }
+                    KeyCode::Char('?') => {
+                        self.mode = AppMode::Settings;
                     }
                     KeyCode::PageDown => {
                         self.detail_scroll = self.detail_scroll.saturating_add(5);
@@ -482,8 +494,106 @@ impl App {
                 let area = centered_rect(60, 20, main_area);
                 f.render_widget(confirm, area);
             }
+            AppMode::Settings => {
+                let unified_status = if self.config.use_unified_dir {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                };
+                let unified_path = self.config.unified_skills_dir.to_string_lossy();
+                let settings_text = vec![
+                    Line::from(vec![
+                        Span::styled("⚙ Settings & Help", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                    ]),
+                    Line::from(""),
+                    Line::from(vec![
+                        Span::styled("Config path:", Style::default().add_modifier(Modifier::BOLD)),
+                        Span::raw(" ~/.skill-manager/config.yaml"),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Sync repo:", Style::default().add_modifier(Modifier::BOLD)),
+                        Span::raw(" ~/.skill-manager/repo/"),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Database:", Style::default().add_modifier(Modifier::BOLD)),
+                        Span::raw(" ~/.skill-manager/skills.db"),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Unified storage:", Style::default().add_modifier(Modifier::BOLD)),
+                        Span::styled(unified_status, if self.config.use_unified_dir {
+                            Style::default().fg(Color::Green)
+                        } else {
+                            Style::default().fg(Color::DarkGray)
+                        }),
+                        Span::raw(format!(" ({})", unified_path)),
+                    ]),
+                    Line::from(""),
+                    Line::from(vec![
+                        Span::styled("Keyboard shortcuts:", Style::default().add_modifier(Modifier::UNDERLINED)),
+                    ]),
+                    Line::from("  q / Esc   Quit or close panel"),
+                    Line::from("  j / ↓     Move down"),
+                    Line::from("  k / ↑     Move up"),
+                    Line::from("  Enter     Toggle detail view"),
+                    Line::from("  /         Search/filter"),
+                    Line::from("  d         Toggle enable/disable"),
+                    Line::from("  i         Install to another tool"),
+                    Line::from("  x         Uninstall"),
+                    Line::from("  t         Filter by tool"),
+                    Line::from("  r         Refresh"),
+                    Line::from("  ?         Show this help"),
+                    Line::from(""),
+                    Line::from(vec![
+                        Span::styled("Built-in connectors:", Style::default().add_modifier(Modifier::UNDERLINED)),
+                    ]),
+                    Line::from("  ZCode       ~/.agents/skills/"),
+                    Line::from("  Antigravity ~/.autohand/skills/"),
+                    Line::from("  Claude Code ~/.claude/skills/"),
+                    Line::from("  Codex CLI   ~/.codex/skills/"),
+                ];
+                let settings = Paragraph::new(settings_text)
+                    .style(Style::default().fg(Color::Gray))
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(" Help & Settings "),
+                    );
+                f.render_widget(settings, main_area);
+            }
             AppMode::Search | AppMode::Normal => {
-                if self.show_detail && self.current_skill().is_some() {
+                // If no skills at all, show welcome/empty state
+                if self.skills.is_empty() {
+                    let welcome_text = vec![
+                        Line::from(vec![
+                            Span::styled("👋 Welcome to Skill Manager", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                        ]),
+                        Line::from(""),
+                        Line::from("No skills found in any configured directories."),
+                        Line::from(""),
+                        Line::from(vec![
+                            Span::styled("Configured directories:", Style::default().add_modifier(Modifier::UNDERLINED)),
+                        ]),
+                        Line::from("  ~/.agents/skills/     (ZCode, Codex)"),
+                        Line::from("  ~/.autohand/skills/   (Antigravity)"),
+                        Line::from("  ~/.claude/skills/     (Claude Code)"),
+                        Line::from("  ~/.codex/skills/      (Codex CLI)"),
+                        Line::from(""),
+                        Line::from(vec![
+                            Span::styled("Quick start:", Style::default().add_modifier(Modifier::UNDERLINED)),
+                        ]),
+                        Line::from("  1. Run 'skill-manager init' to create config"),
+                        Line::from("  2. Add SKILL.md files to any directory above"),
+                        Line::from("  3. Or edit ~/.skill-manager/config.yaml"),
+                    ];
+                    let welcome = Paragraph::new(welcome_text)
+                        .style(Style::default().fg(Color::Gray))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title(" Welcome "),
+                        );
+                    f.render_widget(welcome, main_area);
+                } else if self.show_detail && self.current_skill().is_some() {
                     let main_split = Layout::vertical([
                         Constraint::Length(8),  // filtered count
                         Constraint::Min(5),
@@ -621,10 +731,13 @@ impl App {
             Span::styled("uninstall", Style::default().fg(Color::Gray)),
             Span::raw("  "),
             Span::styled("t", Style::default().fg(Color::DarkGray)),
-            Span::styled("filter-tool", Style::default().fg(Color::Gray)),
+            Span::styled("filter", Style::default().fg(Color::Gray)),
             Span::raw("  "),
             Span::styled("r", Style::default().fg(Color::DarkGray)),
             Span::styled("refresh", Style::default().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("?", Style::default().fg(Color::DarkGray)),
+            Span::styled("help", Style::default().fg(Color::Gray)),
         ]);
 
         let block = Block::default()

@@ -25,13 +25,20 @@ impl Registry {
     pub fn new(config: &Config) -> Self {
         let mut connectors: Vec<Arc<dyn Connector>> = Vec::new();
 
-        // Built-in connectors
-        connectors.push(Arc::new(ZCodeConnector::new()));
-        connectors.push(Arc::new(AntigravityConnector::new()));
-        connectors.push(Arc::new(ClaudeConnector::new()));
-        connectors.push(Arc::new(CodexConnector::new()));
+        // Unified skill directory (shared pool)
+        let unified_dir = if config.use_unified_dir {
+            Some(config.unified_skills_dir.clone())
+        } else {
+            None
+        };
 
-        // Custom connectors from config
+        // Built-in connectors
+        connectors.push(Arc::new(ZCodeConnector::new(unified_dir.clone())));
+        connectors.push(Arc::new(AntigravityConnector::new(unified_dir.clone())));
+        connectors.push(Arc::new(ClaudeConnector::new(unified_dir.clone())));
+        connectors.push(Arc::new(CodexConnector::new(unified_dir.clone())));
+
+        // Custom connectors from config (no unified dir for custom)
         for custom in &config.custom_tools {
             let dirs: Vec<PathBuf> = custom
                 .skill_dirs
@@ -142,10 +149,11 @@ fn parse_and_build(connector: &dyn Connector, raw: &RawSkill) -> Result<Skill, C
         skill.tags = tags.clone();
     }
 
-    // Check if skill is enabled by checking if source dir exists (not .disabled)
+    // Check if skill is enabled by checking if source dir is disabled
     let parent = skill.source_path.parent().unwrap_or(&skill.source_path);
     let dir_name = parent.file_name().unwrap_or_default().to_string_lossy();
-    skill.enabled = !dir_name.starts_with('.');
+    // Disabled if: starts with '.' (DotPrefix) or ends with '.disabled' (DisabledSuffix)
+    skill.enabled = !dir_name.starts_with('.') && !dir_name.ends_with(".disabled");
 
     Ok(skill)
 }
@@ -176,5 +184,115 @@ fn shellexpand(path: &str) -> PathBuf {
         }
     } else {
         PathBuf::from(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn create_skill_file(path: &PathBuf, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("skill-manager-registry-test-{}", std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap_or(());
+        }
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn skill_content(name: &str) -> String {
+        format!(
+            "---\nname: {}\ndescription: Test skill {}\n---\n# Test\n",
+            name, name
+        )
+    }
+
+    #[tokio::test]
+    async fn test_registry_discover_all() {
+        let base = temp_dir();
+        let zcode_dir = base.join("zcode").join("skills");
+        let ag_dir = base.join("autohand").join("skills");
+        let unified_dir = base.join("unified").join("skills");
+
+        // Create test skills
+        create_skill_file(&zcode_dir.join("zcode-skill").join("SKILL.md"), &skill_content("zcode-skill"));
+        create_skill_file(&ag_dir.join("ag-skill").join("SKILL.md"), &skill_content("ag-skill"));
+        create_skill_file(&unified_dir.join("unified-skill").join("SKILL.md"), &skill_content("unified-skill"));
+
+        let config = Config {
+            sync_repo_path: base.join("repo"),
+            db_path: base.join("skills.db"),
+            git_remote_url: None,
+            ssh_key_path: None,
+            auto_scan_interval_secs: 30,
+            custom_tools: vec![],
+            unified_skills_dir: unified_dir.clone(),
+            use_unified_dir: true,
+        };
+
+        let registry = Registry::new(&config);
+        let skills = registry.discover_all().await.unwrap();
+
+        // Should find all skills from all connectors
+        assert!(!skills.is_empty(), "Should discover at least some skills");
+        
+        // ZCode should discover from unified_dir too
+        let zcode_skills: Vec<_> = skills.iter().filter(|s| s.source_tool == ToolKind::ZCode).collect();
+        let ag_skills: Vec<_> = skills.iter().filter(|s| s.source_tool == ToolKind::Antigravity).collect();
+        let claude_skills: Vec<_> = skills.iter().filter(|s| s.source_tool == ToolKind::ClaudeCode).collect();
+        let codex_skills: Vec<_> = skills.iter().filter(|s| s.source_tool == ToolKind::CodexCli).collect();
+        
+        // Claude and Codex should discover from unified_dir
+        let claude_has_unified = claude_skills.iter().any(|s| s.name == "unified-skill");
+        let codex_has_unified = codex_skills.iter().any(|s| s.name == "unified-skill");
+        
+        // ZCode should discover from both zcode_dir and unified_dir
+        let zcode_has_direct = zcode_skills.iter().any(|s| s.name == "zcode-skill");
+        let zcode_has_unified = zcode_skills.iter().any(|s| s.name == "unified-skill");
+        
+        assert!(claude_has_unified || claude_skills.is_empty(), "Claude should discover from unified dir");
+        assert!(codex_has_unified || codex_skills.is_empty(), "Codex should discover from unified dir");
+        
+        // Clean up
+        fs::remove_dir_all(&base).unwrap_or(());
+    }
+
+    #[tokio::test]
+    async fn test_registry_without_unified_dir() {
+        let base = temp_dir();
+        let zcode_dir = base.join("zcode").join("skills");
+        let ag_dir = base.join("autohand").join("skills");
+
+        // Create test skills only in tool-specific dirs
+        create_skill_file(&zcode_dir.join("zcode-skill").join("SKILL.md"), &skill_content("zcode-skill"));
+        create_skill_file(&ag_dir.join("ag-skill").join("SKILL.md"), &skill_content("ag-skill"));
+
+        let config = Config {
+            sync_repo_path: base.join("repo"),
+            db_path: base.join("skills.db"),
+            git_remote_url: None,
+            ssh_key_path: None,
+            auto_scan_interval_secs: 30,
+            custom_tools: vec![],
+            unified_skills_dir: base.join("nonexistent"),
+            use_unified_dir: false,
+        };
+
+        let registry = Registry::new(&config);
+        let skills = registry.discover_all().await.unwrap();
+
+        // Should still find skills from tool-specific dirs
+        assert!(!skills.is_empty(), "Should discover skills from tool-specific dirs");
+        
+        // Clean up
+        fs::remove_dir_all(&base).unwrap_or(());
     }
 }

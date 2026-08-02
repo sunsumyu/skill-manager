@@ -4,6 +4,7 @@ use ratatui::widgets::{Block, Borders, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::core::skill::Skill;
+use crate::core::utils::truncate_with_ellipsis;
 
 /// Renders the skill list view.
 pub struct SkillListView;
@@ -50,22 +51,14 @@ impl SkillListView {
                     skill.tags.join(", ")
                 };
 
-                let name_truncated = if skill.name.len() > 28 {
-                    format!("{}...", &skill.name[..25])
-                } else {
-                    skill.name.clone()
-                };
+                let name_truncated = truncate_with_ellipsis(&skill.name, 28);
 
                 let cells = vec![
                     format!("{}", i + 1),
                     name_truncated,
                     tool_short,
                     format!("{}", status_icon),
-                    if tags_str.len() > 20 {
-                        format!("{}...", &tags_str[..17])
-                    } else {
-                        tags_str
-                    },
+                    truncate_with_ellipsis(&tags_str, 20),
                 ];
 
                 let row_style = if is_selected {

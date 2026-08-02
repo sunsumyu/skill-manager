@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -8,6 +11,7 @@ use crate::core::registry::Registry;
 use crate::core::skill::{Skill, ToolKind};
 use crate::gui::views::skill_detail;
 use crate::gui::views::skill_list;
+use crate::gui::views::settings::SettingsState;
 
 /// Status of an ongoing backend operation.
 #[derive(Debug, Clone)]
@@ -29,6 +33,7 @@ struct PendingConfirm {
 pub struct GuiApp {
     // ---- Backend ----
     pub(crate) manager: SkillManager,
+    /// Dedicated tokio runtime for GUI async operations.
     pub(crate) runtime: tokio::runtime::Runtime,
 
     // ---- Data ----
@@ -45,14 +50,24 @@ pub struct GuiApp {
     pub(crate) tool_filter: Option<ToolKind>,
     pub(crate) show_detail: bool,
     pub(crate) status: GuiStatus,
+    /// Selected skills for batch operations (skill name -> true).
+    pub(crate) selected_skills: HashSet<String>,
 
     // ---- Dialogs ----
     confirm: Option<PendingConfirm>,
     pub(crate) show_settings: bool,
+    settings_state: Option<SettingsState>,
+    config_path: PathBuf,
+
+    // ---- Async operation tracking ----
+    /// Receiver for pending discover results.
+    discover_rx: Option<std::sync::mpsc::Receiver<Result<Vec<Skill>, String>>>,
+    /// Flag set by background tasks to trigger a refresh.
+    needs_refresh: Arc<AtomicBool>,
 }
 
 impl GuiApp {
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, config_path: PathBuf) -> Self {
         let runtime = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
         let registry = Arc::new(Registry::new(&config));
         let manager = SkillManager::new(registry);
@@ -69,33 +84,66 @@ impl GuiApp {
             tool_filter: None,
             show_detail: false,
             status: GuiStatus::Idle,
+            selected_skills: HashSet::new(),
             confirm: None,
             show_settings: false,
+            settings_state: None,
+            config_path,
+            discover_rx: None,
+            needs_refresh: Arc::new(AtomicBool::new(false)),
         };
-        app.discover();
+        app.queue_discover();
         app
     }
 
-    /// Run a blocking discover_all, then update state.
-    pub(crate) fn discover(&mut self) {
+    /// Queue an async discover operation (non-blocking).
+    pub(crate) fn queue_discover(&mut self) {
         self.status = GuiStatus::Loading("Scanning skill directories…".into());
         self.selected = 0;
         self.show_detail = false;
 
-        let manager_clone = self.manager.clone();
-        let result = self.runtime.block_on(async move {
-            manager_clone.discover_all().await
+        let manager = self.manager.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        self.runtime.spawn(async move {
+            let result = manager.discover_all().await;
+            let _ = tx.send(result.map_err(|e| e.to_string()));
         });
 
-        match result {
-            Ok(skills) => {
-                self.skills = skills;
-                self.apply_filters();
-                self.status = GuiStatus::Success(format!("Found {} skill(s)", self.skills.len()));
+        self.discover_rx = Some(rx);
+    }
+
+    /// Check if async discover has completed and update state.
+    fn check_discovery(&mut self) {
+        if let Some(rx) = &self.discover_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.discover_rx = None;
+                    match result {
+                        Ok(skills) => {
+                            self.skills = skills;
+                            self.apply_filters();
+                            self.status =
+                                GuiStatus::Success(format!("Found {} skill(s)", self.skills.len()));
+                        }
+                        Err(e) => {
+                            self.status = GuiStatus::Error(format!("Discovery failed: {}", e));
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.discover_rx = None;
+                }
             }
-            Err(e) => {
-                self.status = GuiStatus::Error(format!("Discovery failed: {}", e));
-            }
+        }
+    }
+
+    /// Check if a background task requested a refresh.
+    fn check_refresh(&mut self) {
+        if self.needs_refresh.load(Ordering::Relaxed) {
+            self.needs_refresh.store(false, Ordering::Relaxed);
+            self.queue_discover();
         }
     }
 
@@ -160,12 +208,104 @@ impl GuiApp {
                     name_clone,
                     tool_clone.display_name()
                 ));
-                self.discover();
+                self.queue_discover();
             }
             Err(e) => {
                 self.status = GuiStatus::Error(format!("Toggle failed: {}", e));
             }
         }
+    }
+
+    /// Toggle enabled/disabled for a specific skill by name and tool.
+    pub(crate) fn toggle_enabled_for_skill(&mut self, name: &str, tool: &ToolKind) {
+        tracing::info!("toggle_enabled_for_skill called: name={}, tool={}", name, tool);
+        
+        // Find the skill to get current enabled state
+        let current_enabled = self.skills.iter()
+            .find(|s| s.name == name && s.source_tool == *tool)
+            .map(|s| s.enabled)
+            .unwrap_or(true);
+        
+        let new_enabled = !current_enabled;
+        tracing::info!("Current state: {}, New state: {}", current_enabled, new_enabled);
+        
+        let manager_clone = self.manager.clone();
+        let name = name.to_string();
+        let tool = tool.clone();
+        let name_clone = name.clone();
+        let tool_clone = tool.clone();
+        let needs_refresh = self.needs_refresh.clone();
+        
+        self.runtime.spawn(async move {
+            tracing::info!("Spawning async toggle task");
+            match manager_clone
+                .toggle_enabled(&name, &tool, new_enabled)
+                .await
+            {
+                Ok(()) => {
+                    tracing::info!("Toggle succeeded for {}", name);
+                }
+                Err(e) => {
+                    tracing::error!("Toggle failed for {}: {}", name, e);
+                }
+            }
+            needs_refresh.store(true, Ordering::Relaxed);
+        });
+
+        self.status = GuiStatus::Success(format!(
+            "{} '{}' on {}...",
+            if new_enabled { "Enabling" } else { "Disabling" },
+            name_clone,
+            tool_clone.display_name()
+        ));
+    }
+
+    /// Batch uninstall selected skills.
+    pub(crate) fn batch_uninstall(&mut self) {
+        let names: Vec<String> = self.selected_skills.iter().cloned().collect();
+        if names.is_empty() {
+            return;
+        }
+        
+        let count = names.len();
+        let manager = self.manager.clone();
+        let needs_refresh = self.needs_refresh.clone();
+        
+        self.runtime.spawn(async move {
+            for name in &names {
+                for tool in [ToolKind::ZCode, ToolKind::Antigravity, ToolKind::ClaudeCode, ToolKind::CodexCli] {
+                    let _ = manager.uninstall_from(name, &tool).await;
+                }
+            }
+            needs_refresh.store(true, Ordering::Relaxed);
+        });
+        
+        self.status = GuiStatus::Success(format!("Uninstalling {} skill(s)...", count));
+        self.selected_skills.clear();
+    }
+
+    /// Batch disable selected skills.
+    pub(crate) fn batch_disable(&mut self) {
+        let names: Vec<String> = self.selected_skills.iter().cloned().collect();
+        if names.is_empty() {
+            return;
+        }
+        
+        let count = names.len();
+        let manager = self.manager.clone();
+        let needs_refresh = self.needs_refresh.clone();
+        
+        self.runtime.spawn(async move {
+            for name in &names {
+                for tool in [ToolKind::ZCode, ToolKind::Antigravity, ToolKind::ClaudeCode, ToolKind::CodexCli] {
+                    let _ = manager.toggle_enabled(name, &tool, false).await;
+                }
+            }
+            needs_refresh.store(true, Ordering::Relaxed);
+        });
+        
+        self.status = GuiStatus::Success(format!("Disabling {} skill(s)...", count));
+        self.selected_skills.clear();
     }
 
     /// Show a confirmation dialog.
@@ -186,6 +326,10 @@ impl GuiApp {
 impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        // Check async results
+        self.check_discovery();
+        self.check_refresh();
 
         // Re-apply filters each frame (handles search/tool changes)
         self.apply_filters();
@@ -232,10 +376,14 @@ impl eframe::App for GuiApp {
                 ui.separator();
 
                 if ui.button("🔄 Refresh").clicked() {
-                    self.discover();
+                    self.queue_discover();
                 }
                 if ui.button("⚙ Settings").clicked() {
                     self.show_settings = !self.show_settings;
+                    if self.show_settings && self.settings_state.is_none() {
+                        let config = Config::load(&self.config_path);
+                        self.settings_state = Some(SettingsState::new(config));
+                    }
                 }
             });
         });
@@ -266,20 +414,52 @@ impl eframe::App for GuiApp {
 
         // ── Central content ──
         egui::CentralPanel::default().show(ui, |ui| {
-            // Loading state
+            // Loading state (only during initial scan)
             if let GuiStatus::Loading(_) = &self.status {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    ui.colored_label(egui::Color32::KHAKI, "⏳ Scanning skill directories…");
-                });
-                return;
+                if self.skills.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(40.0);
+                        ui.colored_label(egui::Color32::KHAKI, "⏳ Scanning skill directories…");
+                    });
+                    return;
+                }
             }
 
             if self.skills.is_empty() {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    ui.colored_label(egui::Color32::GRAY, "No skills found.");
-                    ui.label("Run 'skill-manager init' to set up, or check your config.");
+                    ui.add_space(60.0);
+                    ui.heading("👋 Welcome to Skill Manager");
+                    ui.add_space(16.0);
+                    ui.colored_label(
+                        egui::Color32::GRAY,
+                        "No skills were found in any of the configured directories.",
+                    );
+                    ui.add_space(8.0);
+                    ui.label("Here's how to get started:");
+                    ui.add_space(8.0);
+
+                    ui.label(egui::RichText::new("📁 Configured skill directories:").strong());
+                    let dirs = [
+                        "~/.agents/skills/     (ZCode, Codex)",
+                        "~/.autohand/skills/   (Antigravity)",
+                        "~/.claude/skills/     (Claude Code)",
+                        "~/.codex/skills/      (Codex CLI)",
+                    ];
+                    for dir in &dirs {
+                        ui.label(format!("  • {}", dir));
+                    }
+                    ui.add_space(12.0);
+
+                    ui.label(egui::RichText::new("🚀 Quick start:").strong());
+                    ui.label("  1. Run 'skill-manager init' to create the config file");
+                    ui.label("  2. Add skill directories to ~/.skill-manager/config.yaml");
+                    ui.label("  3. Or create a SKILL.md in any directory above");
+                    ui.add_space(12.0);
+
+                    ui.colored_label(
+                        egui::Color32::DARK_GRAY,
+                        "Tip: Use the Settings button (⚙) to add custom tool directories.",
+                    );
                 });
                 return;
             }
@@ -319,13 +499,19 @@ impl eframe::App for GuiApp {
 
         // ── Settings window ──
         if self.show_settings {
-            egui::Window::new("⚙ Settings")
-                .open(&mut self.show_settings)
-                .vscroll(true)
-                .default_width(500.0)
-                .show(&ctx, |ui| {
-                    crate::gui::views::settings::show(ui);
-                });
+            if let Some(settings_state) = &mut self.settings_state {
+                egui::Window::new("⚙ Settings")
+                    .open(&mut self.show_settings)
+                    .vscroll(true)
+                    .default_width(500.0)
+                    .show(&ctx, |ui| {
+                        let _modified = crate::gui::views::settings::show(
+                            ui,
+                            settings_state,
+                            &self.config_path,
+                        );
+                    });
+            }
         }
 
         // ── Confirm dialog ──
@@ -343,7 +529,6 @@ impl eframe::App for GuiApp {
                 ui.horizontal(|ui| {
                     if ui.button("Yes").clicked() {
                         confirmed = true;
-                        cancelled = true;
                     }
                     if ui.button("No").clicked() {
                         cancelled = true;

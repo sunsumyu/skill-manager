@@ -1,46 +1,45 @@
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tracing::debug;
 
+use super::fs::{parse_frontmatter, DisableStrategy, FsConnector};
 use super::traits::{Connector, ConnectorError, RawSkill};
 use crate::core::skill::{Frontmatter, Skill, ToolKind};
 
 /// Connector for Codex CLI skills.
 /// Codex stores skills at `~/.agents/skills/<name>/SKILL.md`
-/// (same shared directory as other tools), and also at
-/// project-level `.agents/skills/<name>/SKILL.md`.
+/// and `~/.codex/skills/<name>/SKILL.md`.
 pub struct CodexConnector {
-    skill_dirs: Vec<PathBuf>,
+    fs: FsConnector,
 }
 
 impl CodexConnector {
-    /// Create with default directories.
-    pub fn new() -> Self {
-        let home = dirs_or_default();
-        Self {
-            skill_dirs: vec![
-                home.join(".agents").join("skills"),
-                home.join(".codex").join("skills"),
-            ],
+    pub fn new(unified_dir: Option<PathBuf>) -> Self {
+        let home = super::fs::home_dir();
+        let dirs = vec![
+            home.join(".agents").join("skills"),
+            home.join(".codex").join("skills"),
+        ];
+        if let Some(u) = unified_dir {
+            Self {
+                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DisabledSuffix, u),
+            }
+        } else {
+            Self {
+                fs: FsConnector::new(dirs, DisableStrategy::DisabledSuffix),
+            }
         }
     }
 
     pub fn with_dirs(dirs: Vec<PathBuf>) -> Self {
-        Self { skill_dirs: dirs }
+        Self {
+            fs: FsConnector::new(dirs, DisableStrategy::DisabledSuffix),
+        }
     }
 
-    /// Add project-level skill directories.
     pub fn add_project_dir(mut self, project_dir: PathBuf) -> Self {
-        self.skill_dirs.push(project_dir.join(".agents").join("skills"));
+        self.fs.add_dir(project_dir.join(".agents").join("skills"));
         self
     }
-}
-
-fn dirs_or_default() -> PathBuf {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
 }
 
 #[async_trait]
@@ -50,97 +49,24 @@ impl Connector for CodexConnector {
     }
 
     async fn discover(&self) -> Result<Vec<RawSkill>, ConnectorError> {
-        let mut skills = Vec::new();
-
-        for dir in &self.skill_dirs {
-            if !dir.exists() {
-                debug!("Codex CLI skill dir does not exist: {:?}", dir);
-                continue;
-            }
-
-            let entries = std::fs::read_dir(dir)?;
-            for entry in entries {
-                let entry = entry?;
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-
-                let skill_file = path.join("SKILL.md");
-                if !skill_file.exists() {
-                    continue;
-                }
-
-                let name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-
-                let content = std::fs::read_to_string(&skill_file)?;
-                skills.push(RawSkill {
-                    name,
-                    source_path: skill_file,
-                    raw_content: content,
-                });
-            }
-        }
-
-        debug!("Discovered {} Codex CLI skills", skills.len());
-        Ok(skills)
+        self.fs.discover().await
     }
 
     async fn install(&self, skill: &Skill) -> Result<(), ConnectorError> {
-        let target_dir = self.skill_dirs[0].join(&skill.name);
-        let target_file = target_dir.join("SKILL.md");
-
-        if target_file.exists() {
-            return Err(ConnectorError::AlreadyExists(skill.name.clone()));
-        }
-
-        std::fs::create_dir_all(&target_dir)?;
         let content = self.to_tool_format(skill);
-        std::fs::write(&target_file, content)?;
-
-        // Also write optional agents/openai.yaml if we have tool deps info
-        debug!("Installed skill '{}' to Codex CLI", skill.name);
-        Ok(())
+        self.fs.install(skill, &content).await
     }
 
     async fn uninstall(&self, name: &str) -> Result<(), ConnectorError> {
-        let target_dir = self.skill_dirs[0].join(name);
-        if !target_dir.exists() {
-            return Err(ConnectorError::NotFound(name.to_string()));
-        }
-        std::fs::remove_dir_all(&target_dir)?;
-        Ok(())
+        self.fs.uninstall(name).await
     }
 
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<(), ConnectorError> {
-        let target_dir = self.skill_dirs[0].join(name);
-        if enabled {
-            let disabled = self.skill_dirs[0].join(format!("{}.disabled", name));
-            if disabled.exists() {
-                std::fs::rename(&disabled, &target_dir)?;
-            }
-        } else {
-            if target_dir.exists() {
-                let disabled = self.skill_dirs[0].join(format!("{}.disabled", name));
-                std::fs::rename(&target_dir, &disabled)?;
-            }
-        }
-        Ok(())
+        self.fs.set_enabled(name, enabled).await
     }
 
     fn is_installed(&self, name: &str) -> bool {
-        for dir in &self.skill_dirs {
-            if dir.join(name).join("SKILL.md").exists()
-                || dir.join(format!("{}.disabled", name)).exists()
-            {
-                return true;
-            }
-        }
-        false
+        self.fs.is_installed(name)
     }
 
     fn to_tool_format(&self, skill: &Skill) -> String {
@@ -171,28 +97,6 @@ impl Connector for CodexConnector {
     }
 
     fn parse_frontmatter(&self, raw_yaml: &str) -> Result<Frontmatter, ConnectorError> {
-        let parsed: serde_yaml::Value = serde_yaml::from_str(raw_yaml)?;
-        let mapping = parsed.as_mapping().ok_or_else(|| {
-            ConnectorError::Parse("Frontmatter YAML is not a mapping".to_string())
-        })?;
-
-        let mut fm = Frontmatter::default();
-
-        for (key, value) in mapping {
-            let k = key.as_str().unwrap_or("");
-            match k {
-                "name" => fm.name = value.as_str().map(|s| s.to_string()),
-                "description" => fm.description = value.as_str().map(|s| s.to_string()),
-                "category" => fm.category = value.as_str().map(|s| s.to_string()),
-                "risk" => fm.risk = value.as_str().map(|s| s.to_string()),
-                "source" => fm.source = value.as_str().map(|s| s.to_string()),
-                _ => {
-                    fm.raw
-                        .insert(k.to_string(), serde_json::to_value(value).unwrap_or_default());
-                }
-            }
-        }
-
-        Ok(fm)
+        parse_frontmatter(raw_yaml)
     }
 }

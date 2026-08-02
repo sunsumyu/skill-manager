@@ -1,35 +1,69 @@
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tracing::debug;
 
+use super::fs::{parse_frontmatter, DisableStrategy, FsConnector};
 use super::traits::{Connector, ConnectorError, RawSkill};
 use crate::core::skill::{Frontmatter, Skill, ToolKind};
 
 /// Connector for Antigravity skills.
 /// Antigravity stores skills at `~/.autohand/skills/<name>/SKILL.md`.
 pub struct AntigravityConnector {
-    skill_dirs: Vec<PathBuf>,
+    fs: FsConnector,
 }
 
 impl AntigravityConnector {
     /// Create a new Antigravity connector with default directories.
-    pub fn new() -> Self {
-        let home = dirs_or_default();
-        Self {
-            skill_dirs: vec![home.join(".autohand").join("skills")],
+    pub fn new(unified_dir: Option<PathBuf>) -> Self {
+        let home = super::fs::home_dir();
+        let mut dirs = vec![home.join(".autohand").join("skills")];
+
+        // Discover built-in SecureCoder skills from the Antigravity install dir.
+        let candidates = [
+            PathBuf::from("D:/Program Files/Antigravity"),
+            std::env::var("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .map(|p| p.join("Antigravity"))
+                .unwrap_or_else(|_| PathBuf::new()),
+            std::env::var("ProgramFiles")
+                .map(PathBuf::from)
+                .map(|p| p.join("Antigravity"))
+                .unwrap_or_else(|_| PathBuf::new()),
+        ];
+
+        for base in &candidates {
+            if base.as_os_str().is_empty() || !base.is_dir() {
+                continue;
+            }
+            let builtin = base
+                .join("resources")
+                .join("app")
+                .join("extensions")
+                .join("securecoder")
+                .join("plugins")
+                .join("securecoder")
+                .join("skills");
+            if builtin.is_dir() {
+                dirs.push(builtin);
+                break;
+            }
         }
+
+        if let Some(u) = unified_dir {
+            Self {
+                fs: FsConnector::with_unified_dir(dirs, DisableStrategy::DisabledSuffix, u),
+            }
+        } else {
+            Self {
+                fs: FsConnector::new(dirs, DisableStrategy::DisabledSuffix),
+            }
+    }
     }
 
     pub fn with_dirs(dirs: Vec<PathBuf>) -> Self {
-        Self { skill_dirs: dirs }
+        Self {
+            fs: FsConnector::new(dirs, DisableStrategy::DisabledSuffix),
+        }
     }
-}
-
-fn dirs_or_default() -> PathBuf {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
 }
 
 #[async_trait]
@@ -39,94 +73,24 @@ impl Connector for AntigravityConnector {
     }
 
     async fn discover(&self) -> Result<Vec<RawSkill>, ConnectorError> {
-        let mut skills = Vec::new();
-
-        for dir in &self.skill_dirs {
-            if !dir.exists() {
-                debug!("Antigravity skill dir does not exist: {:?}", dir);
-                continue;
-            }
-
-            let entries = std::fs::read_dir(dir)?;
-            for entry in entries {
-                let entry = entry?;
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-
-                let skill_file = path.join("SKILL.md");
-                if !skill_file.exists() {
-                    continue;
-                }
-
-                let name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-
-                let content = std::fs::read_to_string(&skill_file)?;
-                skills.push(RawSkill {
-                    name,
-                    source_path: skill_file,
-                    raw_content: content,
-                });
-            }
-        }
-
-        debug!("Discovered {} Antigravity skills", skills.len());
-        Ok(skills)
+        self.fs.discover().await
     }
 
     async fn install(&self, skill: &Skill) -> Result<(), ConnectorError> {
-        let target_dir = self.skill_dirs[0].join(&skill.name);
-        let target_file = target_dir.join("SKILL.md");
-
-        if target_file.exists() {
-            return Err(ConnectorError::AlreadyExists(skill.name.clone()));
-        }
-
-        std::fs::create_dir_all(&target_dir)?;
         let content = self.to_tool_format(skill);
-        std::fs::write(&target_file, content)?;
-        debug!("Installed skill '{}' to Antigravity", skill.name);
-        Ok(())
+        self.fs.install(skill, &content).await
     }
 
     async fn uninstall(&self, name: &str) -> Result<(), ConnectorError> {
-        let target_dir = self.skill_dirs[0].join(name);
-        if !target_dir.exists() {
-            return Err(ConnectorError::NotFound(name.to_string()));
-        }
-        std::fs::remove_dir_all(&target_dir)?;
-        Ok(())
+        self.fs.uninstall(name).await
     }
 
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<(), ConnectorError> {
-        let target_dir = self.skill_dirs[0].join(name);
-        if enabled {
-            // Remove .disabled suffix if present
-            if !target_dir.exists() {
-                let d = format!("{}.disabled", name);
-                let disabled = self.skill_dirs[0].join(&d);
-                if disabled.exists() {
-                    std::fs::rename(&disabled, &target_dir)?;
-                }
-            }
-        } else {
-            if target_dir.exists() {
-                let disabled = self.skill_dirs[0].join(format!("{}.disabled", name));
-                std::fs::rename(&target_dir, &disabled)?;
-            }
-        }
-        Ok(())
+        self.fs.set_enabled(name, enabled).await
     }
 
     fn is_installed(&self, name: &str) -> bool {
-        let target_dir = self.skill_dirs[0].join(name);
-        let disabled = self.skill_dirs[0].join(format!("{}.disabled", name));
-        target_dir.exists() || disabled.exists()
+        self.fs.is_installed(name)
     }
 
     fn to_tool_format(&self, skill: &Skill) -> String {
@@ -159,47 +123,19 @@ impl Connector for AntigravityConnector {
             let today = chrono::Local::now().format("%Y-%m-%d").to_string();
             front.push_str(&format!("date_added: \"{}\"\n", today));
         }
+        // Preserve tool-specific fields from raw frontmatter
+        for (k, v) in &skill.frontmatter.raw {
+            if let Ok(s) = serde_yaml::to_string(&v) {
+                front.push_str(&format!("{}: {}", k, s.trim()));
+                front.push('\n');
+            }
+        }
         front.push_str("---\n\n");
         front.push_str(&skill.body);
         front
     }
 
     fn parse_frontmatter(&self, raw_yaml: &str) -> Result<Frontmatter, ConnectorError> {
-        let parsed: serde_yaml::Value = serde_yaml::from_str(raw_yaml)?;
-        let mapping = parsed.as_mapping().ok_or_else(|| {
-            ConnectorError::Parse("Frontmatter YAML is not a mapping".to_string())
-        })?;
-
-        let mut fm = Frontmatter::default();
-
-        for (key, value) in mapping {
-            let k = key.as_str().unwrap_or("");
-            match k {
-                "name" => fm.name = value.as_str().map(|s| s.to_string()),
-                "description" => fm.description = value.as_str().map(|s| s.to_string()),
-                "category" => fm.category = value.as_str().map(|s| s.to_string()),
-                "risk" => fm.risk = value.as_str().map(|s| s.to_string()),
-                "source" => fm.source = value.as_str().map(|s| s.to_string()),
-                "date_added" => fm.date_added = value.as_str().map(|s| s.to_string()),
-                "author" => fm.author = value.as_str().map(|s| s.to_string()),
-                "tags" => {
-                    let tags: Vec<String> = value
-                        .as_sequence()
-                        .map(|seq| {
-                            seq.iter()
-                                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    fm.tags = Some(tags);
-                }
-                _ => {
-                    fm.raw
-                        .insert(k.to_string(), serde_json::to_value(value).unwrap_or_default());
-                }
-            }
-        }
-
-        Ok(fm)
+        parse_frontmatter(raw_yaml)
     }
 }

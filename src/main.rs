@@ -17,10 +17,10 @@ use crate::config::Config;
 use crate::core::manager::SkillManager;
 use crate::core::registry::Registry;
 use crate::core::skill::ToolKind;
+use crate::core::utils::truncate_str;
 use std::sync::Arc;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize tracing
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -40,12 +40,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let config = Config::load(&config_path);
 
-    // Handle subcommand
+    // Handle subcommand. GUI runs directly on the main thread (winit requires
+    // main thread on Windows); CLI/TUI commands use a dedicated runtime.
     match &cli.command {
-        Some(cmd) => handle_command(cmd, &config, &config_path).await?,
+        Some(Command::Gui) => run_gui(config.clone(), config_path)?,
+        Some(cmd) => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(handle_command(cmd, &config, &config_path))?;
+        }
         None => {
-            // Default: if "gui" feature or detect — for now default to TUI (backward compat)
-            run_tui(config).await?
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(run_tui(config))?;
         }
     }
 
@@ -55,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     match cmd {
         Command::Tui => run_tui(config.clone()).await?,
-        Command::Gui => run_gui(config.clone())?,
+        Command::Gui => run_gui(config.clone(), config_path.clone())?,
         Command::List { tool, search } => {
             let registry = Arc::new(Registry::new(config));
             let manager = SkillManager::new(registry);
@@ -88,11 +93,7 @@ async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -
                 println!("{}", "-".repeat(100));
                 for (i, skill) in filtered.iter().enumerate() {
                     let status = if skill.enabled { "enabled" } else { "disabled" };
-                    let desc = if skill.description.len() > 55 {
-                        format!("{}...", &skill.description[..52])
-                    } else {
-                        skill.description.clone()
-                    };
+                    let desc = truncate_str(&skill.description, 55);
                     println!(
                         "{:<4} {:<30} {:<12} {:<8} {}",
                         i + 1,
@@ -164,22 +165,43 @@ async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -
             let sync = crate::sync::GitSync::new(
                 config.sync_repo_path.clone(),
                 config.git_remote_url.clone(),
+                config.ssh_key_path.clone(),
             );
             sync.init()?;
             if *push {
-                let skills_dir = Config::default_path()
-                    .parent()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| PathBuf::from("."));
-                sync.push(&skills_dir)?;
+                // Collect all skills from all connectors
+                let registry = Arc::new(Registry::new(config));
+                let rt = tokio::runtime::Runtime::new()?;
+                let skills = rt.block_on(async {
+                    registry.discover_all().await
+                })?;
+
+                // Build list of (name, source_path) for sync
+                let skill_paths: Vec<(String, PathBuf)> = skills
+                    .into_iter()
+                    .map(|s| (s.name, s.source_path))
+                    .collect();
+
+                sync.push(&skill_paths)?;
                 println!("✓ Skills pushed to sync repo");
             }
             if *pull {
-                let skills_dir = Config::default_path()
-                    .parent()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| PathBuf::from("."));
-                sync.pull(&skills_dir)?;
+                // Collect all target directories from connectors
+                let home = std::env::var("HOME")
+                    .or_else(|_| std::env::var("USERPROFILE"))
+                    .unwrap_or_else(|_| ".".to_string());
+                let home_path = std::path::PathBuf::from(home);
+                let target_dirs: Vec<PathBuf> = vec![
+                    // ZCode user skills
+                    home_path.join(".agents").join("skills"),
+                    // Antigravity user skills
+                    home_path.join(".autohand").join("skills"),
+                    // Claude Code
+                    home_path.join(".claude").join("skills"),
+                    // Codex CLI
+                    home_path.join(".agents").join("skills"),
+                ];
+                sync.pull(&target_dirs)?;
                 println!("✓ Skills pulled from sync repo");
             }
         }
@@ -198,6 +220,7 @@ async fn handle_command(cmd: &Command, config: &Config, config_path: &PathBuf) -
             let sync = crate::sync::GitSync::new(
                 config.sync_repo_path.clone(),
                 config.git_remote_url.clone(),
+                config.ssh_key_path.clone(),
             );
             sync.init()?;
             println!("✓ Sync repo initialized");
@@ -218,14 +241,14 @@ async fn run_tui(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_gui(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+fn run_gui(config: Config, config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 700.0])
             .with_title("Skill Manager"),
         ..Default::default()
     };
-    let app = crate::gui::app::GuiApp::new(config);
+    let app = crate::gui::app::GuiApp::new(config, config_path);
     eframe::run_native(
         "Skill Manager",
         options,

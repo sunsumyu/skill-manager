@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::core::skill::Skill;
+use crate::core::utils::truncate_str;
 use crate::gui::app::{GuiApp, GuiStatus};
 
 /// Render the skill detail panel.
@@ -76,11 +77,7 @@ pub fn show(ui: &mut egui::Ui, skill: &Skill, app: &mut GuiApp) {
                 ui.separator();
 
                 for line in skill.body.lines().take(30) {
-                    let truncated = if line.len() > 120 {
-                        &line[..117]
-                    } else {
-                        line
-                    };
+                    let truncated = truncate_str(line, 120);
                     ui.label(truncated);
                 }
                 if skill.body.lines().count() > 30 {
@@ -129,7 +126,7 @@ pub fn show(ui: &mut egui::Ui, skill: &Skill, app: &mut GuiApp) {
                                             "Installed '{}' to {}",
                                             name, t_label_for_install
                                         ));
-                                        app.discover();
+                                        app.queue_discover();
                                     }
                                     Err(e) => {
                                         app.status = GuiStatus::Error(format!(
@@ -172,7 +169,7 @@ pub fn show(ui: &mut egui::Ui, skill: &Skill, app: &mut GuiApp) {
                                         n_display,
                                         t_display.display_name()
                                     ));
-                                    a.discover();
+                                    a.queue_discover();
                                 }
                                 Err(e) => {
                                     a.status = GuiStatus::Error(format!(

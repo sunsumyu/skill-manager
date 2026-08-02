@@ -5,6 +5,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::core::skill::Skill;
+use crate::core::utils::truncate_str;
 
 /// Renders the skill detail panel.
 pub struct SkillDetailView;
@@ -91,14 +92,10 @@ impl SkillDetailView {
         ]));
         lines.push(Line::from(""));
 
-        // Show first ~20 lines of body
+        // Show first ~30 lines of body
         let body_preview: Vec<&str> = skill.body.lines().take(30).collect();
         for line in &body_preview {
-            let truncated = if line.len() > 120 {
-                &line[..117]
-            } else {
-                line
-            };
+            let truncated = truncate_str(line, 120);
             lines.push(Line::from(Span::raw(truncated)));
         }
         if skill.body.lines().count() > 30 {
