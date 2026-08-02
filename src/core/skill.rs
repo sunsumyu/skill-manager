@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn test_summary_multibyte_no_panic() {
-        let desc = "中文描述".repeat(30); // 90 个中文字符，> 60 字节
+        let desc = "中文描述é".repeat(24); // 14 bytes per repeat (12 CJK + 2-byte é), 336 bytes / 120 chars total
         let skill = Skill {
             name: "s".into(),
             description: desc,
