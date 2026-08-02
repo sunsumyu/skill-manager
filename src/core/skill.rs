@@ -1,3 +1,4 @@
+use crate::core::utils::truncate_with_ellipsis;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -42,6 +43,16 @@ impl ToolKind {
             ToolKind::Custom(name) => name,
         }
     }
+
+    pub fn key(&self) -> String {
+        match self {
+            ToolKind::ZCode => "zcode".into(),
+            ToolKind::Antigravity => "antigravity".into(),
+            ToolKind::ClaudeCode => "claude-code".into(),
+            ToolKind::CodexCli => "codex-cli".into(),
+            ToolKind::Custom(name) => name.clone(),
+        }
+    }
 }
 
 impl fmt::Display for ToolKind {
@@ -56,7 +67,7 @@ impl FromStr for ToolKind {
         match s.to_lowercase().as_str() {
             "zcode" | "zc" => Ok(ToolKind::ZCode),
             "antigravity" | "ag" => Ok(ToolKind::Antigravity),
-            "claude" | "claude code" | "cc" => Ok(ToolKind::ClaudeCode),
+            "claude" | "claude code" | "claude-code" | "cc" => Ok(ToolKind::ClaudeCode),
             "codex" | "codex cli" | "cx" => Ok(ToolKind::CodexCli),
             other => Ok(ToolKind::Custom(other.to_string())),
         }
@@ -149,11 +160,48 @@ impl Skill {
 
     /// A one-line summary for list display.
     pub fn summary(&self) -> String {
-        let desc = if self.description.len() > 60 {
-            format!("{}...", &self.description[..57])
-        } else {
-            self.description.clone()
-        };
+        let desc = truncate_with_ellipsis(&self.description, 60);
         format!("{} [{}] {}", self.name, self.source_tool.short_name(), desc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::str::FromStr;
+
+    #[test]
+    fn test_tool_kind_parses_claude_code_alias() {
+        assert_eq!(ToolKind::from_str("claude-code").unwrap(), ToolKind::ClaudeCode);
+        assert_eq!(ToolKind::from_str("claude code").unwrap(), ToolKind::ClaudeCode);
+        assert_eq!(ToolKind::from_str("cc").unwrap(), ToolKind::ClaudeCode);
+    }
+
+    #[test]
+    fn test_tool_kind_key() {
+        assert_eq!(ToolKind::ZCode.key(), "zcode");
+        assert_eq!(ToolKind::Antigravity.key(), "antigravity");
+        assert_eq!(ToolKind::ClaudeCode.key(), "claude-code");
+        assert_eq!(ToolKind::CodexCli.key(), "codex-cli");
+        assert_eq!(ToolKind::Custom("cursor".into()).key(), "cursor");
+    }
+
+    #[test]
+    fn test_summary_multibyte_no_panic() {
+        let desc = "中文描述".repeat(30); // 90 个中文字符，> 60 字节
+        let skill = Skill {
+            name: "s".into(),
+            description: desc,
+            source_tool: ToolKind::ZCode,
+            source_path: PathBuf::from("/tmp/s/SKILL.md"),
+            frontmatter: Frontmatter::default(),
+            body: String::new(),
+            tags: vec![],
+            enabled: true,
+            sync_status: SyncStatus::Untracked,
+        };
+        let out = skill.summary();
+        assert!(out.contains("..."), "summary should end with ellipsis for long text");
     }
 }
