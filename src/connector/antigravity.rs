@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use std::path::PathBuf;
 
+use super::format::{self, ToolFormat};
 use super::fs::{parse_frontmatter, DisableStrategy, FsConnector};
 use super::traits::{Connector, ConnectorError, RawSkill};
 use crate::core::skill::{Frontmatter, Skill, ToolKind};
@@ -94,45 +95,7 @@ impl Connector for AntigravityConnector {
     }
 
     fn to_tool_format(&self, skill: &Skill) -> String {
-        let mut front = String::new();
-        front.push_str("---\n");
-        front.push_str(&format!("name: {}\n", skill.name));
-        front.push_str(&format!("description: \"{}\"\n", skill.description));
-
-        if let Some(cat) = &skill.frontmatter.category {
-            front.push_str(&format!("category: {}\n", cat));
-        } else {
-            front.push_str("category: general\n");
-        }
-        if let Some(risk) = &skill.frontmatter.risk {
-            front.push_str(&format!("risk: {}\n", risk));
-        } else {
-            front.push_str("risk: safe\n");
-        }
-        if let Some(src) = &skill.frontmatter.source {
-            front.push_str(&format!("source: {}\n", src));
-        } else {
-            front.push_str("source: community\n");
-        }
-        if let Some(tags) = &skill.frontmatter.tags {
-            front.push_str(&format!("tags: [{}]\n", tags.join(", ")));
-        }
-        if let Some(date) = &skill.frontmatter.date_added {
-            front.push_str(&format!("date_added: \"{}\"\n", date));
-        } else {
-            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-            front.push_str(&format!("date_added: \"{}\"\n", today));
-        }
-        // Preserve tool-specific fields from raw frontmatter
-        for (k, v) in &skill.frontmatter.raw {
-            if let Ok(s) = serde_yaml::to_string(&v) {
-                front.push_str(&format!("{}: {}", k, s.trim()));
-                front.push('\n');
-            }
-        }
-        front.push_str("---\n\n");
-        front.push_str(&skill.body);
-        front
+        format::to_tool_format(skill, ToolFormat::Antigravity)
     }
 
     fn parse_frontmatter(&self, raw_yaml: &str) -> Result<Frontmatter, ConnectorError> {

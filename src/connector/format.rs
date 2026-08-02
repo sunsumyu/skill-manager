@@ -209,4 +209,60 @@ mod tests {
         let parsed = parse_frontmatter(fm_yaml.unwrap()).unwrap();
         assert_eq!(parsed.description.as_deref(), Some("He said \"hi\" then left"));
     }
+
+    #[test]
+    fn test_connector_output_single_frontmatter() {
+        use crate::connector::antigravity::AntigravityConnector;
+        use crate::connector::claude::ClaudeConnector;
+        use crate::connector::codex::CodexConnector;
+        use crate::connector::format::{to_tool_format, ToolFormat};
+        use crate::connector::traits::Connector;
+        use crate::connector::zcode::ZCodeConnector;
+
+        let s = sample_skill();
+        let cases: Vec<(Box<dyn Connector>, &str, ToolFormat)> = vec![
+            (
+                Box::new(ZCodeConnector::with_dirs(vec![])),
+                "zcode",
+                ToolFormat::Standard,
+            ),
+            (
+                Box::new(AntigravityConnector::with_dirs(vec![])),
+                "antigravity",
+                ToolFormat::Antigravity,
+            ),
+            (
+                Box::new(ClaudeConnector::with_dirs(vec![])),
+                "claude",
+                ToolFormat::Claude,
+            ),
+            (
+                Box::new(CodexConnector::with_dirs(vec![])),
+                "codex",
+                ToolFormat::Codex,
+            ),
+        ];
+        for (connector, label, fmt) in cases {
+            let out = connector.to_tool_format(&s);
+            assert!(
+                out.starts_with("---\n"),
+                "{} output must start with ---", label
+            );
+            let count = out.matches("---").count();
+            assert_eq!(
+                count, 2,
+                "{} output must have exactly two --- delimiters, got {} in:\n{}",
+                label, count, out
+            );
+            // Delegation-shaped: connector output must be byte-identical to the shared
+            // serializer. The old hand-rolled serializer emitted different YAML (quoted
+            // scalars, flow-style tags, flattened raw values), so this equality is what
+            // actually distinguishes the delegated implementation from the old one.
+            let expected = to_tool_format(&s, fmt);
+            assert_eq!(
+                out, expected,
+                "{} output must equal shared serializer output", label
+            );
+        }
+    }
 }

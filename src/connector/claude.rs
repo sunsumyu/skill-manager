@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use std::path::PathBuf;
 
+use super::format::{self, ToolFormat};
 use super::fs::{parse_frontmatter, DisableStrategy, FsConnector};
 use super::traits::{Connector, ConnectorError, RawSkill};
 use crate::core::skill::{Frontmatter, Skill, ToolKind};
@@ -66,30 +67,7 @@ impl Connector for ClaudeConnector {
     }
 
     fn to_tool_format(&self, skill: &Skill) -> String {
-        let mut front = String::new();
-        front.push_str("---\n");
-        front.push_str(&format!("name: {}\n", skill.name));
-        front.push_str(&format!("description: \"{}\"\n", skill.description));
-
-        if let Some(when) = &skill.frontmatter.when_to_use {
-            front.push_str(&format!("when_to_use: \"{}\"\n", when));
-        }
-        if let Some(val) = &skill.frontmatter.disable_model_invocation {
-            front.push_str(&format!("disable-model-invocation: {}\n", val));
-        }
-        if let Some(val) = &skill.frontmatter.user_invocable {
-            front.push_str(&format!("user-invocable: {}\n", val));
-        }
-        // Preserve Claude-specific fields from raw frontmatter
-        for (k, v) in &skill.frontmatter.raw {
-            if let Ok(s) = serde_yaml::to_string(&v) {
-                front.push_str(&format!("{}: {}", k, s.trim()));
-                front.push('\n');
-            }
-        }
-        front.push_str("---\n\n");
-        front.push_str(&skill.body);
-        front
+        format::to_tool_format(skill, ToolFormat::Claude)
     }
 
     fn parse_frontmatter(&self, raw_yaml: &str) -> Result<Frontmatter, ConnectorError> {
