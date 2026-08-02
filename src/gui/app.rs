@@ -50,6 +50,8 @@ pub struct GuiApp {
     pub(crate) tool_filter: Option<ToolKind>,
     pub(crate) show_detail: bool,
     pub(crate) status: GuiStatus,
+    /// Status to surface after the next discovery refresh completes (e.g. batch results).
+    pending_status: Option<GuiStatus>,
     /// Selected skills for batch operations (tool + name pairs).
     pub(crate) selected_skills: HashSet<(ToolKind, String)>,
 
@@ -84,6 +86,7 @@ impl GuiApp {
             tool_filter: None,
             show_detail: false,
             status: GuiStatus::Idle,
+            pending_status: None,
             selected_skills: HashSet::new(),
             confirm: None,
             show_settings: false,
@@ -123,8 +126,10 @@ impl GuiApp {
                         Ok(skills) => {
                             self.skills = skills;
                             self.apply_filters();
-                            self.status =
-                                GuiStatus::Success(format!("Found {} skill(s)", self.skills.len()));
+                            let found = self.skills.len();
+                            self.status = self.pending_status.take().unwrap_or_else(|| {
+                                GuiStatus::Success(format!("Found {} skill(s)", found))
+                            });
                         }
                         Err(e) => {
                             self.status = GuiStatus::Error(format!("Discovery failed: {}", e));
@@ -281,9 +286,10 @@ impl GuiApp {
             }
         }
         if errors.is_empty() {
-            self.status = GuiStatus::Success(format!("Uninstalled {} skill(s)", count));
+            self.pending_status = Some(GuiStatus::Success(format!("Uninstalled {} skill(s)", count)));
         } else {
-            self.status = GuiStatus::Error(format!("Uninstall errors: {}", errors.join("; ")));
+            self.pending_status =
+                Some(GuiStatus::Error(format!("Uninstall errors: {}", errors.join("; "))));
         }
         self.selected_skills.clear();
         self.queue_discover();
@@ -310,9 +316,10 @@ impl GuiApp {
             }
         }
         if errors.is_empty() {
-            self.status = GuiStatus::Success(format!("Disabled {} skill(s)", count));
+            self.pending_status = Some(GuiStatus::Success(format!("Disabled {} skill(s)", count)));
         } else {
-            self.status = GuiStatus::Error(format!("Disable errors: {}", errors.join("; ")));
+            self.pending_status =
+                Some(GuiStatus::Error(format!("Disable errors: {}", errors.join("; "))));
         }
         self.selected_skills.clear();
         self.queue_discover();
