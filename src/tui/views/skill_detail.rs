@@ -45,6 +45,12 @@ impl SkillDetailView {
         ]));
 
         // Frontmatter metadata
+        if let Some(author) = &skill.frontmatter.author {
+            lines.push(Line::from(vec![
+                Span::styled("Author: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::raw(author),
+            ]));
+        }
         if let Some(cat) = &skill.frontmatter.category {
             lines.push(Line::from(vec![
                 Span::styled("Category: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
@@ -74,6 +80,33 @@ impl SkillDetailView {
                 Span::styled("Tags: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(skill.tags.join(", ")),
             ]));
+        }
+        if let Some(invocable) = &skill.frontmatter.user_invocable {
+            lines.push(Line::from(vec![
+                Span::styled("User Invocable: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::raw(if *invocable { "Yes" } else { "No" }),
+            ]));
+        }
+        if let Some(disable) = &skill.frontmatter.disable_model_invocation {
+            lines.push(Line::from(vec![
+                Span::styled("Model Invocation: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    if *disable { "Disabled" } else { "Enabled" },
+                    if *disable { Style::default().fg(Color::Red) } else { Style::default().fg(Color::Green) },
+                ),
+            ]));
+        }
+        if let Some(when) = &skill.frontmatter.when_to_use {
+            if !when.is_empty() {
+                lines.push(Line::from(""));
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        "─── When to Use ────────────────────────────────────────",
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ]));
+                lines.push(Line::from(Span::raw(truncate_str(when, 200))));
+            }
         }
 
         // Body preview
